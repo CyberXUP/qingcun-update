@@ -1,0 +1,16 @@
+轻存 / Qingcun
+Copyright (c) 2026 CyberXUP
+https://github.com/CyberXUP/qingcun-update
+
+轻存是非营利项目，源码公开，仅限非商业使用。项目原创部分的授权见 LICENSE。
+如您认为本项目侵犯了您的合法权益，请通过下列入口联系作者 CyberXUP。
+https://github.com/CyberXUP/qingcun-update/issues
+
+Third-party components retain their own licenses. See THIRD_PARTY_NOTICES.md.
+Gradle Wrapper — Copyright 2015 the original authors. Apache License 2.0.
+Kotlin Standard Library — JetBrains s.r.o. and respective authors and developers.
+JetBrains Java Annotations — JetBrains and contributors.
+Kotlin collections include work derived from GWT, (C) 2007-08 Google Inc.
+Kotlin unsigned operations include work derived from Guava, (C) 2011 The Guava Authors.
+Kotlin time includes work by Stephen Colebourne & Michael Nascimento Santos, Copyright (c) 2007-present.
+Kotlin JVM math includes work derived from Boost, Copyright Eric Ford & Hubert Holin 2001.

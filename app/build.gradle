@@ -1,0 +1,32 @@
+plugins { id 'com.android.application' }
+
+def coexist = providers.gradleProperty('pocketCoexist').isPresent()
+
+android {
+    namespace 'com.douyin.pocket'
+    compileSdk { version = release(37) }
+    defaultConfig {
+        applicationId 'com.douyin.pocket'
+        if (coexist) applicationIdSuffix '.coexist'
+        manifestPlaceholders = [pocketLabel: coexist ? '轻存（共存版）' : '轻存']
+        minSdk 35
+        targetSdk 37
+        versionCode 47
+        versionName '3.0.9'
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    testOptions { unitTests.returnDefaultValues = true }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}

@@ -14,6 +14,9 @@
 
 <p align="center">Android 15 及以上 · 免 Root · 支持深色模式</p>
 
+> **轻存是由 [CyberXUP](https://github.com/CyberXUP) 维护的非营利项目，源码公开，[禁止商用](LICENSE)。**
+> 如您认为本项目侵犯了您的合法权益，请通过 [GitHub Issues](https://github.com/CyberXUP/qingcun-update/issues) 联系作者。我们会核实并妥善处理。请勿在公开留言中附上个人隐私或登录信息。
+
 ## 保存视频和图片
 
 在[最新发布页](https://github.com/CyberXUP/qingcun-update/releases/latest)展开 **Assets**，下载以 `.apk` 结尾的安装包，按手机提示安装。
@@ -69,3 +72,19 @@
 ---
 
 请只保存你有权下载的内容。[反馈问题](https://github.com/CyberXUP/qingcun-update/issues)时，请附上轻存版本、手机型号、Android 版本和复现步骤，并遮住截图中的账号、私人链接等信息。
+
+## 从源码构建
+
+使用 JDK 17 和 Android SDK Platform 37.0，最低运行版本为 Android 15。用 Android Studio 打开仓库根目录，或将 `ANDROID_HOME` 指向 Android SDK，在 Windows PowerShell 中运行以下命令。macOS 和 Linux 可将 `.\gradlew.bat` 换成 `./gradlew`。
+
+```powershell
+.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest
+```
+
+调试包位于 `app/build/outputs/apk/debug/app-debug.apk`。调试签名无法覆盖官方安装包。要与官方版并存，可在命令末尾加上 `-PpocketCoexist`。公开工程使用示例测试数据，未包含官方签名材料。自行分发修改版时请更换应用标识、签名和更新来源，并标明修改内容。
+
+## 授权和致谢
+
+© 2026 CyberXUP。轻存采用[轻存非商业使用许可 1.0](LICENSE)。允许非商业学习、使用、修改及免费再分发，须保留署名和许可。禁止商业用途，包括收费分发、广告变现和商业服务集成。由于包含非商业限制，本项目属于源码公开项目，不符合 OSI 开源定义。
+
+[项目署名](NOTICE) · [第三方组件与许可](THIRD_PARTY_NOTICES.md) · [数据处理与权益反馈](PRIVACY.md)
