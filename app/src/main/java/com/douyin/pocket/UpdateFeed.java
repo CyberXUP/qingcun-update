@@ -11,8 +11,9 @@ import java.util.function.IntConsumer;
 /** Dedicated public feed. Never use the shared media client or its WebView cookies. */
 record UpdateFeed(int code, String version, int size, String sha256, String notes) {
     static final String APP = "com.douyin.pocket";
-    static final String REPOSITORY = "https://github.com/CyberXUP/qingcun-update";
+    static final String REPOSITORY = "https://github.com/CyberXUP/qingcun";
     static final String RELEASES = REPOSITORY + "/releases/";
+    private static final String RELEASE_PATH = URI.create(RELEASES).getRawPath();
     static final int LIMIT = 64 * 1024 * 1024;
 
     static UpdateFeed parse(String json) throws Exception {
@@ -35,7 +36,7 @@ record UpdateFeed(int code, String version, int size, String sha256, String note
         if (!"https".equals(uri.getScheme()) || uri.getRawUserInfo() != null
                 || uri.getPort() != -1 && uri.getPort() != 443 || uri.getFragment() != null) return false;
         if ("github.com".equals(uri.getHost()))
-            return uri.getRawPath().startsWith("/CyberXUP/qingcun-update/releases/")
+            return uri.getRawPath().startsWith(RELEASE_PATH)
                     && !uri.getRawPath().contains("..") && !uri.getRawPath().contains("%");
         return "release-assets.githubusercontent.com".equals(uri.getHost())
                 || "objects.githubusercontent.com".equals(uri.getHost());

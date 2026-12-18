@@ -7,19 +7,19 @@
 <p align="center">把抖音、小红书和 B 站分享链接里的视频和图片保存到手机。</p>
 
 <p align="center">
-  <strong><a href="https://github.com/CyberXUP/qingcun-update/releases/latest">下载最新版</a></strong>
-  &nbsp; · &nbsp; <a href="https://github.com/CyberXUP/qingcun-update/releases">更新记录</a>
-  &nbsp; · &nbsp; <a href="https://github.com/CyberXUP/qingcun-update/issues">反馈问题</a>
+  <strong><a href="https://github.com/CyberXUP/qingcun/releases/latest">下载最新版</a></strong>
+  &nbsp; · &nbsp; <a href="https://github.com/CyberXUP/qingcun/releases">更新记录</a>
+  &nbsp; · &nbsp; <a href="https://github.com/CyberXUP/qingcun/issues">反馈问题</a>
 </p>
 
 <p align="center">Android 15 及以上 · 免 Root · 支持深色模式</p>
 
 > **轻存是由 [CyberXUP](https://github.com/CyberXUP) 维护的非营利项目，源码公开，[禁止商用](LICENSE)。**
-> 如您认为本项目侵犯了您的合法权益，请通过 [GitHub Issues](https://github.com/CyberXUP/qingcun-update/issues) 联系作者。我们会核实并妥善处理。请勿在公开留言中附上个人隐私或登录信息。
+> 如您认为本项目侵犯了您的合法权益，请通过 [GitHub Issues](https://github.com/CyberXUP/qingcun/issues) 联系作者。我们会核实并妥善处理。请勿在公开留言中附上个人隐私或登录信息。
 
 ## 保存视频和图片
 
-在[最新发布页](https://github.com/CyberXUP/qingcun-update/releases/latest)展开 **Assets**，下载以 `.apk` 结尾的安装包，按手机提示安装。
+在[最新发布页](https://github.com/CyberXUP/qingcun/releases/latest)展开 **Assets**，下载以 `.apk` 结尾的安装包，按手机提示安装。
 
 1. **复制链接。** 在作品的分享菜单中点「复制链接」。分享文案可以整段粘贴，一次最多提交 50 条链接，可以混合不同平台。
 2. **解析作品。** 打开轻存，点「粘贴分享链接」，再点输入框右侧的上箭头。也可以在 Android 分享菜单中选择「轻存」，再点「解析」。
@@ -67,11 +67,13 @@
 
 **如何更新？**
 
+仓库已更名为 [CyberXUP/qingcun](https://github.com/CyberXUP/qingcun)。3.0.9 及使用旧更新地址的版本无法通过应用内检查获取新版。待高于 3.0.9 的版本发布后，请从[最新发布页](https://github.com/CyberXUP/qingcun/releases/latest)下载官方 APK，直接覆盖安装一次，无需卸载。
+
 进入「设置 → 应用更新」，点「检查更新」这一行。下载完成后，轻存会校验安装包和签名，再由你确认安装。
 
 ---
 
-请只保存你有权下载的内容。[反馈问题](https://github.com/CyberXUP/qingcun-update/issues)时，请附上轻存版本、手机型号、Android 版本和复现步骤，并遮住截图中的账号、私人链接等信息。
+请只保存你有权下载的内容。[反馈问题](https://github.com/CyberXUP/qingcun/issues)时，请附上轻存版本、手机型号、Android 版本和复现步骤，并遮住截图中的账号、私人链接等信息。
 
 ## 从源码构建
 

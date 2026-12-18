@@ -23,9 +23,9 @@ public class UpdateFeedTest {
     }
 
     @Test public void redirectsStayOnReleaseHosts() {
-        assertTrue(UpdateFeed.allowed(URI.create(UpdateFeed.RELEASES+"latest/download/version.json")));
+        assertTrue(UpdateFeed.allowed(URI.create("https://github.com/CyberXUP/qingcun/releases/latest/download/version.json")));
         assertTrue(UpdateFeed.allowed(URI.create("https://release-assets.githubusercontent.com/asset?sig=abc")));
-        for (String url : new String[]{"http://github.com/CyberXUP/qingcun-update/releases/latest",
+        for (String url : new String[]{"http://github.com/CyberXUP/qingcun/releases/latest",
                 "https://github.com/other/repo/releases/x","https://github.com@localhost/path",
                 "https://objects.githubusercontent.com:8443/x","https://release-assets.githubusercontent.com.example.org/x",
                 UpdateFeed.RELEASES+"../foo", UpdateFeed.RELEASES+"%2e%2e/other"})
