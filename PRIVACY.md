@@ -17,4 +17,4 @@
 
 ## 权益反馈
 
-如您认为本项目侵犯了您的著作权、商标权、隐私或其他合法权益，请通过 [GitHub Issues](https://github.com/CyberXUP/qingcun/issues) 联系作者 [CyberXUP](https://github.com/CyberXUP)。请简要说明涉及的版本、页面或文件及诉求。Issues 公开可见，请勿提交证件、私人联系方式、登录凭据、带访问参数的分享链接或未脱敏的日志。涉及敏感材料时请先约定私下沟通方式。作者将核实并视情况更正、移除相关内容或采取其他必要措施。
+如您认为本项目侵犯了您的著作权、商标权、隐私或其他合法权益，请通过 [GitHub Issues](https://github.com/CyberXUP/qingcun-update/issues) 联系作者 [CyberXUP](https://github.com/CyberXUP)。请简要说明涉及的版本、页面或文件及诉求。Issues 公开可见，请勿提交证件、私人联系方式、登录凭据、带访问参数的分享链接或未脱敏的日志。涉及敏感材料时请先约定私下沟通方式。作者将核实并视情况更正、移除相关内容或采取其他必要措施。
