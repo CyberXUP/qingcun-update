@@ -1,51 +1,71 @@
 <p align="center">
-  <img src="assets/qingcun.png" width="108" height="108" alt="轻存应用图标">
+  <img src="assets/qingcun.png" width="88" height="88" alt="轻存的云朵下载图标">
 </p>
 
 <h1 align="center">轻存</h1>
 
-<p align="center">
-  从抖音、B 站和小红书的分享链接中提取视频和图片，保存到手机。
-</p>
+<p align="center">把抖音、小红书和 B 站分享链接里的视频和图片保存到手机。</p>
 
 <p align="center">
-  <strong><a href="https://github.com/CyberXUP/qingcun-update/releases/latest">下载最新 Android 版</a></strong>
-  &nbsp; · &nbsp;
-  <a href="https://github.com/CyberXUP/qingcun-update/releases">更新记录</a>
-  &nbsp; · &nbsp;
-  <a href="https://github.com/CyberXUP/qingcun-update/issues">反馈问题</a>
+  <strong><a href="https://github.com/CyberXUP/qingcun-update/releases/latest">下载最新版</a></strong>
+  &nbsp; · &nbsp; <a href="https://github.com/CyberXUP/qingcun-update/releases">更新记录</a>
+  &nbsp; · &nbsp; <a href="https://github.com/CyberXUP/qingcun-update/issues">反馈问题</a>
 </p>
 
 <p align="center">Android 15 及以上 · 免 Root · 支持深色模式</p>
 
-## 界面预览
+## 保存视频和图片
+
+在[最新发布页](https://github.com/CyberXUP/qingcun-update/releases/latest)展开 **Assets**，下载以 `.apk` 结尾的安装包，按手机提示安装。
+
+1. **复制链接。** 在作品的分享菜单中点「复制链接」。分享文案可以整段粘贴，一次最多提交 50 条链接，可以混合不同平台。
+2. **解析作品。** 打开轻存，点「粘贴分享链接」，再点输入框右侧的上箭头。也可以在 Android 分享菜单中选择「轻存」，再点「解析」。
+3. **选择要保存的内容。** 视频选好画质后，点圆形下载图标。图集可以勾选其中几张，也可以全选，再点「保存所选」。
 
 <p align="center">
-  <a href="assets/download.png"><img src="assets/download.png" width="31%" alt="下载页，粘贴分享文案或链接并解析"></a>
+  <a href="assets/download.png"><img src="assets/download.png" width="39%" alt="轻存主页，下方是最近保存、粘贴分享链接和输入框"></a>
   &nbsp;
-  <a href="assets/bubble.png"><img src="assets/bubble.png" width="31%" alt="使用引导，复制链接后轻点悬浮球"></a>
-  &nbsp;
-  <a href="assets/appearance.png"><img src="assets/appearance.png" width="31%" alt="悬浮外观设置，可预览悬浮球与下载进度条"></a>
+  <a href="assets/tasks.png"><img src="assets/tasks.png" width="39%" alt="下载任务，上方视频正在下载，下方图集选中了六张图片中的三张"></a>
 </p>
+<p align="center"><sub>主页与下载任务 · 任务使用示例内容 · 点图查看原图</sub></p>
 
-## 保存第一条作品
+下载过程中可以暂停、继续或取消任务。保存完成后，点主页左上角的「最近保存」，按视频或图片浏览、搜索，也可以多选后分享。
 
-1. 打开[最新版发布页](https://github.com/CyberXUP/qingcun-update/releases/latest)，在 **Assets** 里下载以 `.apk` 结尾的安装包，按系统提示安装。
-2. 在作品的分享菜单里点「复制链接」，回到轻存，点「粘贴」→「解析」。也可以直接从安卓分享菜单选择「轻存」。
-3. 视频可以选画质和编码，图集可以只勾选想要的几张。保存后，在系统相册或轻存的「最近保存」里查看。
+## 留在当前应用里，用悬浮球保存
 
-## 不离开当前应用也能保存
+点主页右上角的齿轮，开启「悬浮球」，按系统提示允许轻存显示在其他应用上层。以后看到喜欢的作品，**复制链接，轻点悬浮球**，就能在当前页面查看解析结果和下载进度。
 
-在「设置」里开启悬浮球，按系统提示允许轻存显示在其他应用上层。复制作品链接后点一下悬浮球，轻存就会读取链接并开始解析。开启自动下载后，单个作品会按你的画质偏好保存，遇到需要选择的内容时会展开面板。
+<p align="center">
+  <a href="assets/settings.png"><img src="assets/settings.png" width="31%" alt="常规设置中的悬浮球开关、自动下载与默认编码"></a>
+  <a href="assets/bubble.png"><img src="assets/bubble.png" width="31%" alt="单击、双击、拖动和长按悬浮球的图解"></a>
+  <a href="assets/appearance.png"><img src="assets/appearance.png" width="31%" alt="悬浮外观的实时预览，包含面板宽度、球体大小和透明度调节"></a>
+</p>
+<p align="center"><sub>常规设置 · 快捷手势 · 悬浮外观</sub></p>
 
-- **调整位置**　拖动悬浮球即可移动，双击可贴边隐藏，轻点边缘短条恢复。
-- **调整外观**　在「设置 → 悬浮外观」里预览样式、大小和透明度。
-- **只启动悬浮球**　开启「应用启动时自动开启悬浮球」和「以悬浮窗模式启动」。需要回到主界面时，展开悬浮面板，点右上角的展开按钮。
+- **想自己选画质**　关闭「点击悬浮球自动下载」。如果希望自动保存，可以开启「自动下载最高画质」，同一画质有多种编码时优先使用「默认编码」。
+- **想把悬浮球收起来**　双击让它贴边隐藏，点边缘短条恢复。拖动可以换位置，长按会暂停下载并退出轻存。
+- **想从桌面直接启动悬浮球**　依次开启「应用启动时自动开启悬浮球」和「以悬浮窗模式启动」。点桌面图标，球心会泛起水波纹。找不到球时，再点一次图标就能看到提示。
 
-## 保存位置与更新
+还可以在系统快捷设置中添加「轻存」磁贴，点按开关悬浮球，长按打开主界面。
 
-视频默认放在 `Movies/轻存`，图片放在 `Pictures/轻存`。可以在「设置 → 保存位置」里指定其他文件夹。
+## 常见问题
 
-从 2.2.0 开始，轻存支持在主界面检查更新。也可进入「设置 → 应用更新 → 检查更新」手动获取新版。下载完成后，轻存会校验安装包和签名，再由你确认安装。
+**文件保存在哪里？**
 
-部分作品或画质需要在轻存内登录对应平台，实际可用内容取决于账号权限。请只保存你有权下载的内容。反馈问题时，请先遮住截图中的账号、私人链接和其他个人信息。
+视频默认保存在 `Movies/轻存`，图片保存在 `Pictures/轻存`。要换目录，进入「设置 → 保存位置 → 选择保存文件夹」。
+
+**最近保存里的文件打不开了，怎么办？**
+
+长按失效记录，点「重新下载」。如果旧记录没有保留分享链接，请重新粘贴原链接。作品仍需在原平台可访问。
+
+**为什么有些视频没有高清选项？**
+
+部分画质需要登录或相应的账号权限。进入「设置 → 平台登录」，登录对应平台后重新解析。轻存内的登录状态与平台客户端相互独立。
+
+**如何更新？**
+
+进入「设置 → 应用更新」，点「检查更新」这一行。下载完成后，轻存会校验安装包和签名，再由你确认安装。
+
+---
+
+请只保存你有权下载的内容。[反馈问题](https://github.com/CyberXUP/qingcun-update/issues)时，请附上轻存版本、手机型号、Android 版本和复现步骤，并遮住截图中的账号、私人链接等信息。
