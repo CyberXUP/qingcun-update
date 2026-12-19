@@ -7,13 +7,16 @@ import java.util.Map;
 import java.util.HashMap;
 import java.util.function.Consumer;
 
-/** Stores only the last verification summary and throttles background requests per platform. */
+/** Main-thread state. Keep names and pictures in memory and throttle automatic checks only. */
 final class LoginSessions {
     static final String[] PLATFORMS={"bili","douyin","xhs"};
     private static final long CHECK_INTERVAL_MS=60*60_000L;
     private final PocketApp app;
     private final Map<String,LoginState.Result> states=new HashMap<>();
     private final Map<String,Check> checks=new HashMap<>();
+    private final Map<String,Integer> revisions=new HashMap<>();
+    private final java.util.Set<String> clearing=new java.util.HashSet<>();
+    private final java.util.Set<String> hydrated=new java.util.HashSet<>();
     private final java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newFixedThreadPool(2);
     LoginSessions(PocketApp app){this.app=app;}
     static String valid(String p){return p!=null&&java.util.List.of(PLATFORMS).contains(p)?p:"douyin";}
@@ -37,8 +40,11 @@ final class LoginSessions {
             return new LoginState.Result(LoginState.Status.UNKNOWN,"尚未检验",0);
         }
     }
-    void store(String p,LoginState.Result result){
-        states.remove(p);
+    private void store(String p,LoginState.Result result){
+        var old=state(p);
+        if (old.status()!=LoginState.Status.LOGGED_OUT && result.status()==LoginState.Status.LOGGED_OUT) invalidate(p);
+        states.put(p,result);
+        hydrated.add(p);
         String key="login_result_"+p;
         app.prefs().edit().putString(key,result.status().name()).putString(key+"_message",result.message())
                 .putLong(key+"_at",result.checkedAt()).apply();
@@ -49,12 +55,86 @@ final class LoginSessions {
         long last=Math.max(state(p).checkedAt(),app.prefs().getLong("login_attempt_"+p,0));
         return last==0||now<last||now-last>=CHECK_INTERVAL_MS;
     }
-    boolean canCheck(){for(String p:PLATFORMS)if(!checks.containsKey(p)&&due(p))return true;return false;}
-    void checkAll(){for(String p:PLATFORMS)if(due(p))check(p,null,result->{});}
-    boolean checking(){return !checks.isEmpty();}
+    boolean clearing(String p) { return clearing.contains(p); }
+    boolean checking(String p) { return checks.containsKey(p); }
+    boolean checking() { return !checks.isEmpty() || !clearing.isEmpty(); }
+    int revision(String p) { return revisions.getOrDefault(p,0); }
+    private final Map<String,FavoriteStore> stores = new HashMap<>();
+    FavoriteStore favorites(String p) {
+        return stores.computeIfAbsent(p,k -> new FavoriteStore(app.getNoBackupFilesDir(),k,
+                app.prefs().getString("favorites_generation_"+k,"initial")));
+    }
+    void forgetFavorites(String p) {
+        if (!Favorites.BILI.equals(p) && !Favorites.DOUYIN.equals(p)) return;
+        var old = favorites(p);
+        old.retire();
+        stores.remove(p);
+        app.prefs().edit().putString("favorites_generation_"+p,java.util.UUID.randomUUID().toString())
+                .remove("favorites_folder_"+p).apply();
+        worker.execute(old::erase);
+    }
+    private void invalidate(String p) {
+        revisions.put(p,revision(p)+1);
+        forgetFavorites(p);
+    }
+
+    void checkAll() { for (String p:PLATFORMS) if (due(p)) check(p,null,r -> {}); }
+
+    void profiles(boolean manual) {
+        for (String p:PLATFORMS) {
+            if (manual || !hydrated.contains(p) && state(p).loggedIn()) check(p,null,r -> {});
+        }
+    }
+
+    void detach(WebView web) {
+        for (var item:new java.util.ArrayList<>(checks.values()))
+            if (item.visible==web) item.cancel();
+    }
+
+    /** Clear this app's copy of one provider's site data, including its sign-in subdomains. */
+    void signOut(String platform,Consumer<String> completed) {
+        String site=switch (platform) {
+            case "douyin" -> "douyin.com";
+            case "bili" -> "bilibili.com";
+            case "xhs" -> "xiaohongshu.com";
+            default -> throw new IllegalArgumentException("未知平台");
+        };
+        if (clearing(platform) || app.loginActive) {
+            completed.accept("请先完成当前登录操作");
+            return;
+        }
+        try {
+            if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DELETE_BROWSING_DATA)) {
+                completed.accept("请更新 Android 系统 WebView 后再单独退出此平台");
+                return;
+            }
+            clearing.add(platform);
+            invalidate(platform);
+            Check old=checks.get(platform);
+            if (old!=null) old.cancel();
+            app.changed();
+            androidx.webkit.WebStorageCompat.deleteBrowsingDataForSite(
+                    android.webkit.WebStorage.getInstance(),site,() -> {
+                        clearing.remove(platform);
+                        app.prefs().edit().remove("login_attempt_"+platform).apply();
+                        store(platform,LoginState.result(LoginState.Status.LOGGED_OUT,"未登录"));
+                        completed.accept("");
+                    });
+        } catch (RuntimeException e) {
+            clearing.remove(platform);
+            app.changed();
+            completed.accept("未能清除当前平台的登录信息，请重试");
+        }
+    }
     void cancelAll(){for(var check:new java.util.ArrayList<>(checks.values()))check.cancel();}
     void check(String platform,WebView visible,Consumer<LoginState.Result> callback){
-        String p=valid(platform);if(checks.containsKey(p))return;
+        String p=valid(platform);
+        if (clearing(p)) return;
+        var current=checks.get(p);
+        if (current!=null) {
+            if (visible==null || visible==current.visible) return;
+            current.cancel();
+        }
         Check check=new Check(p,visible,callback);checks.put(p,check);
         if(visible==null)app.prefs().edit().putLong("login_attempt_"+p,System.currentTimeMillis()).apply();
         if(state(p).checkedAt()==0)states.put(p,new LoginState.Result(LoginState.Status.CHECKING,"正在检验…",0));
@@ -86,7 +166,11 @@ final class LoginSessions {
             }catch(Exception e){finish(LoginState.result(LoginState.Status.UNKNOWN,"无法启动网页检验，请检查系统WebView"));}
         }
         void read(WebView view){
-            if(finished)return;
+            if (finished) return;
+            if (!allowed("xhs",view.getUrl())) {
+                if (visible!=null) finish(LoginState.result(LoginState.Status.UNKNOWN,"正在等待登录页"));
+                return;
+            }
             view.evaluateJavascript(XHS_STATUS,encoded->{
                 if(finished)return;
                 try{
@@ -102,11 +186,14 @@ final class LoginSessions {
         void finish(LoginState.Result result){
             if(finished)return;finished=true;app.main.removeCallbacks(timeout);checks.remove(platform);
             if(owned!=null){owned.stopLoading();owned.destroy();owned=null;}
-            store(platform,result);callback.accept(result);
+            if (visible!=null && result.loggedIn()) invalidate(platform);
+            store(platform,result);
+            callback.accept(result);
         }
         void cancel(){
             if(finished)return;
-            finished=true;app.main.removeCallbacks(timeout);checks.remove(platform);states.remove(platform);
+            finished=true;app.main.removeCallbacks(timeout);checks.remove(platform);
+            if (state(platform).status()==LoginState.Status.CHECKING) states.remove(platform);
             if(owned!=null){owned.stopLoading();owned.destroy();owned=null;}
             app.changed();
         }
@@ -131,11 +218,16 @@ final class LoginSessions {
     }
     // Read only the current user's hydrated state, never profile data for the displayed post's author.
     private static final String XHS_STATUS="""
-        (()=>{const user=window.__INITIAL_STATE__?.user;
-        const unwrap=v=>v&&v.value!==undefined?v.value:v;
-        const info=unwrap(user?.userInfo);
-        const known=!!info&&typeof info.guest==='boolean';
-        return JSON.stringify({known,guest:info?.guest!==false,
-          identified:known&&!!(info.userId||info.user_id)});})()
+        (() => {
+          if (location.protocol !== 'https:' || !['www.xiaohongshu.com','xiaohongshu.com'].includes(location.hostname)) return null;
+          const unwrap = v => v && v.value !== undefined ? v.value : v;
+          const info = unwrap(unwrap(window.__INITIAL_STATE__?.user)?.userInfo);
+          const known = !!info && typeof info.guest === 'boolean';
+          const identified = known && !info.guest && !!(info.userId || info.user_id);
+          const value = (...keys) => identified ? keys.map(k => info[k]).find(v => typeof v === 'string' && v.trim()) || '' : '';
+          return JSON.stringify({known,guest:!identified && info?.guest !== false,identified,
+            nickname:value('nickname','nickName','nick_name','username').slice(0,200),
+            avatar:value('images','imageb','avatar','avatarUrl','avatar_url','image').slice(0,4096)});
+        })()
         """;
 }

@@ -81,6 +81,7 @@ final class UiMotion {
     static class PageDialog extends android.app.Dialog {
         PageDialog(android.app.Activity host) {
             super(host,Ui.dark(host) ? R.style.PocketDark : R.style.AppTheme);
+            Ui.edgeToEdge(getWindow());
             getWindow().setWindowAnimations(R.style.PageSlide);
         }
 

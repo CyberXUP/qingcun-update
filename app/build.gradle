@@ -9,10 +9,10 @@ android {
         applicationId 'com.douyin.pocket'
         if (coexist) applicationIdSuffix '.coexist'
         manifestPlaceholders = [pocketLabel: coexist ? '轻存（共存版）' : '轻存']
-        minSdk 35
+        minSdk 33
         targetSdk 37
-        versionCode 47
-        versionName '3.0.9'
+        versionCode 48
+        versionName '3.0.10'
     }
     buildTypes {
         release {
@@ -27,6 +27,7 @@ android {
 }
 
 dependencies {
+    implementation 'androidx.webkit:webkit:1.14.0'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }

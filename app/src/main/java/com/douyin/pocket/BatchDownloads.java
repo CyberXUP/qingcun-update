@@ -60,8 +60,23 @@ final class BatchDownloads {
 
     boolean startManual(List<ShareLink> links) { return start(links,Mode.MANUAL); }
 
+    int startFavorites(List<ShareLink> selected) {
+        var fresh = new java.util.LinkedHashMap<String,ShareLink>();
+        for (ShareLink input : selected) {
+            if (!containsActive(input)) fresh.putIfAbsent(app.resolvedKey(input),input);
+        }
+        if (fresh.isEmpty()) return 0;
+        if (pending() + fresh.size() > LIMIT) return -1;
+        // Replace only previous attempts for these works. Saved files and history are separate.
+        rows.removeIf(row -> finished(row) && (fresh.containsKey(app.resolvedKey(row.input))
+                || row.media != null && fresh.containsKey(row.media.key())));
+        for (var input : fresh.values()) rows.add(new Row(input,Mode.BATCH,true));
+        activate();
+        return fresh.size();
+    }
+
     private boolean start(List<ShareLink> links, Mode mode) {
-        var next = links.stream().filter(link -> !containsActive(link)).toList();
+        var next = links.stream().filter(link -> !containsActive(link)).collect(java.util.stream.Collectors.toList());
         if (next.isEmpty() || pending() + next.size() > LIMIT) return false;
         removeFinished();
         for (ShareLink link : next) rows.add(new Row(link, mode, true));

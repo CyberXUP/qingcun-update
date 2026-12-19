@@ -19,7 +19,7 @@ final class NetworkTargets {
     }
 
     static final class UnsupportedMedia extends IOException {
-        UnsupportedMedia() { super("媒体地址不属于受支持的平台"); }
+        UnsupportedMedia() { super("下载遇到错误，请重试或更换分享链接"); }
     }
 
     static URI media(String url, String platform, boolean debug) throws IOException {

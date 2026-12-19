@@ -30,8 +30,15 @@ public final class LoginActivity extends Activity {
     @Override public void onCreate(Bundle b) {
         if (Ui.dark(this)) setTheme(R.style.PocketDark);
         super.onCreate(b);app=PocketApp.of(this);app.loginActive=true;
-        overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE,R.anim.page_still,R.anim.page_out);
+        Ui.edgeToEdge(getWindow());
+        if (android.os.Build.VERSION.SDK_INT >= 34)
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE,R.anim.page_still,R.anim.page_out);
         platform=LoginSessions.valid(getIntent().getStringExtra("platform"));returnToOverlay=getIntent().getBooleanExtra("return_overlay",false);
+        if (app.sessions.clearing(platform)) {
+            android.widget.Toast.makeText(this,"正在退出账号，请稍后再登录",android.widget.Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
         retryUrl=getIntent().getStringExtra("retry_url");if(retryUrl==null)retryUrl="";
         firstDouyinParse=getIntent().getBooleanExtra("first_douyin_parse",false);
         retryAutomatically=b==null?getIntent().getBooleanExtra("retry_automatically",app.autoFlow):b.getBoolean("retry_automatically");
@@ -86,7 +93,7 @@ public final class LoginActivity extends Activity {
     void verified(LoginState.Result result){
         if(!resumed||returned||isFinishing()||isDestroyed())return;
         if(result.loggedIn()){
-            app.sessions.store(platform,result);returned=true;CookieManager.getInstance().flush();
+            returned=true;CookieManager.getInstance().flush();
             if(firstDouyinParse)DouyinLoginPrompt.acknowledge(app);
             app.main.removeCallbacks(poll);if(returnToOverlay)finishAndRemoveTask();else finish();
             if(!retryUrl.isEmpty()){
@@ -110,9 +117,16 @@ public final class LoginActivity extends Activity {
         if(web!=null){var page=new Bundle();web.saveState(page);out.putBundle("login_web",page);}
         super.onSaveInstanceState(out);
     }
+    @Override public void finish() {
+        super.finish();
+        if (android.os.Build.VERSION.SDK_INT < 34)
+            overridePendingTransition(R.anim.page_still,R.anim.page_out);
+    }
+
     @Override protected void onDestroy() {
         resumed=false;app.main.removeCallbacks(poll);
         if(web!=null){
+            app.sessions.detach(web);
             web.stopLoading();
             if(web.getParent() instanceof LinearLayout root)root.removeView(web);
             web.destroy();web=null;

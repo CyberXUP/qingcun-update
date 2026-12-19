@@ -281,6 +281,11 @@ final class Ui {
     }
 
 
+    // Full-page content handles bar, cutout and IME insets itself on every OS version.
+    static void edgeToEdge(android.view.Window window) {
+        if (android.os.Build.VERSION.SDK_INT < 35) window.setDecorFitsSystemWindows(false);
+    }
+
     static void insets(Activity activity, View root) {
         root.setOnApplyWindowInsetsListener((v,w) -> {
             var bars=w.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout() | android.view.WindowInsets.Type.ime());

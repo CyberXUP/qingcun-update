@@ -7,6 +7,8 @@ https://github.com/CyberXUP/qingcun-update
 https://github.com/CyberXUP/qingcun-update/issues
 
 Third-party components retain their own licenses. See THIRD_PARTY_NOTICES.md.
+AndroidX WebKit, Annotation, Core, Lifecycle, Arch Core, Collection and VersionedParcelable — The Android Open Source Project. Apache License 2.0.
+JSpecify — The JSpecify Authors. Apache License 2.0.
 Gradle Wrapper — Copyright 2015 the original authors. Apache License 2.0.
 Kotlin Standard Library — JetBrains s.r.o. and respective authors and developers.
 JetBrains Java Annotations — JetBrains and contributors.

@@ -103,7 +103,12 @@ public final class OverlayService extends Service {
         if (i != null && "stop".equals(i.getAction())) {
             getSharedPreferences("pocket", MODE_PRIVATE).edit().putBoolean("overlay_wanted", false).apply(); stopSelf(); return START_NOT_STICKY;
         }
-        startForeground(Notices.BUBBLE, Notices.control(this, "复制作品链接后点悬浮球"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        var notice = Notices.control(this, "复制作品链接后点悬浮球");
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            startForeground(Notices.BUBBLE, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(Notices.BUBBLE, notice);
+        }
         if (!app.overlayAllowed()) { stopSelf(); return START_NOT_STICKY; }
         app.exiting = false;
         if (bubble == null) show();

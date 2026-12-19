@@ -19,7 +19,7 @@ final class DownloadRows {
     private record WorkItem(long order, BatchDownloads.Row row, DownloadTask task) {}
 
     static <T> List<T> newestFirst(List<T> items, ToLongFunction<T> order) {
-        return items.stream().sorted(Comparator.comparingLong(order).reversed()).toList();
+        return items.stream().sorted(Comparator.comparingLong(order).reversed()).collect(java.util.stream.Collectors.toList());
     }
 
     static boolean hasRows(PocketApp app) {
@@ -45,8 +45,8 @@ final class DownloadRows {
     static void addAll(LinearLayout parent, PocketApp app, int ink, boolean showHeading) {
         boolean panel = parent.getContext() instanceof OverlayService;
         var rows = app.batch.rows().stream().filter(row -> !panel || row.visibleInPanel())
-                .filter(row -> row.task == null || !row.task.userCancelled).toList();
-        var singleTasks = app.downloads.values().stream().filter(task -> task.single && !task.userCancelled).toList();
+                .filter(row -> row.task == null || !row.task.userCancelled).collect(java.util.stream.Collectors.toList());
+        var singleTasks = app.downloads.values().stream().filter(task -> task.single && !task.userCancelled).collect(java.util.stream.Collectors.toList());
         if (rows.isEmpty() && singleTasks.isEmpty()) return;
         Context c = parent.getContext();
         if (showHeading) {

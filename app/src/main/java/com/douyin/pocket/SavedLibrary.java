@@ -36,7 +36,7 @@ final class SavedLibrary extends UiMotion.PageDialog {
     private String snapshot;
     private int generation, menuRequest;
     private Dialog confirmation;
-    private PopupWindow popup;
+    private final LibraryMenu actions;
 
     SavedLibrary(Activity activity, PocketApp app) {
         super(activity);
@@ -50,6 +50,7 @@ final class SavedLibrary extends UiMotion.PageDialog {
         root.setClipChildren(false);
         Ui.insets(host, root);
         header = Ui.row(host);
+        actions = new LibraryMenu(host,this,header);
         header.setClipChildren(false);
         root.addView(header,-1,dp(48));
         tabs = Ui.row(host);
@@ -88,14 +89,14 @@ final class SavedLibrary extends UiMotion.PageDialog {
                     if (request != menuRequest || !isShowing() || selecting || !v.isAttachedToWindow()
                             || !(v.getTag() instanceof TileState state) || !state.item.equals(item)) return;
                     var one = Set.of(item.uri);
-                    var menu = menu();
+                    var menu = actions.menu();
                     if (available) {
-                        option(menu,"打开",() -> SavedMedia.open(host,item.uri));
-                        option(menu,"保存副本",() -> export(one));
-                        option(menu,"分享",() -> share(one));
-                    } else option(menu,"重新下载",() -> redownload(item));
-                    option(menu,"选择",() -> { selected.add(item.uri); select(true); });
-                    option(menu,"从最近保存中移除",() -> confirm(one));
+                        actions.option(menu,"打开",() -> SavedMedia.open(host,item.uri));
+                        actions.option(menu,"保存副本",() -> export(one));
+                        actions.option(menu,"分享",() -> share(one));
+                    } else actions.option(menu,"重新下载",() -> redownload(item));
+                    actions.option(menu,"选择",() -> { selected.add(item.uri); select(true); });
+                    actions.option(menu,"从最近保存中移除",() -> confirm(one));
                     showMenu(v,menu);
                 });
             });
@@ -169,7 +170,7 @@ final class SavedLibrary extends UiMotion.PageDialog {
         generation++;
         menuRequest++;
         snapshot = null;
-        if (popup != null) popup.dismiss();
+        actions.close();
         if (confirmation != null) confirmation.dismiss();
         selecting = false;
         selected.clear();
@@ -239,7 +240,7 @@ final class SavedLibrary extends UiMotion.PageDialog {
                     && item.keywords.contains(q)) visible.add(item);
         }
         if (!newest) Collections.reverse(visible);
-        selected.retainAll(visible.stream().map(Item::uri).toList());
+        selected.retainAll(visible.stream().map(Item::uri).collect(java.util.stream.Collectors.toList()));
         String message = !q.isEmpty() || !platform.isEmpty() ? "没有找到匹配的内容" :
                 pictures ? "还没有保存图片" : "还没有保存视频";
         if (!before.equals(visible)) {
@@ -283,24 +284,24 @@ final class SavedLibrary extends UiMotion.PageDialog {
                 selecting ? "取消选择" : "更多操作",this::back);
         Ui.floatingSurface(more);
         if (!selecting) more.setOnClickListener(v -> {
-            var menu = menu();
-            option(menu,mosaic ? "以列表形式查看" : "以网格形式查看",() -> {
+            var menu = actions.menu();
+            actions.option(menu,mosaic ? "以列表形式查看" : "以网格形式查看",() -> {
                 mosaic = !mosaic;
                 UiMotion.enter(grid,6);
                 app.prefs().edit().putBoolean("library_grid",mosaic).apply();
                 filter();
             });
-            option(menu,platform.isEmpty() ? "筛选" : "筛选 · "+platform,() -> {
-                var filters = menu();
-                option(filters,"全部平台",() -> { platform=""; filter(); });
+            actions.option(menu,platform.isEmpty() ? "筛选" : "筛选 · "+platform,() -> {
+                var filters = actions.menu();
+                actions.option(filters,"全部平台",() -> { platform=""; filter(); });
                 for (String key : LoginSessions.PLATFORMS) {
                     String name = LoginSessions.name(key);
-                    option(filters,name,() -> { platform=name; filter(); });
+                    actions.option(filters,name,() -> { platform=name; filter(); });
                 }
-                option(filters,newest ? "最早保存优先" : "最近保存优先",() -> { newest=!newest; filter(); });
+                actions.option(filters,newest ? "最早保存优先" : "最近保存优先",() -> { newest=!newest; filter(); });
                 showMenu(v,filters);
             });
-            option(menu,"选择",() -> select(true));
+            actions.option(menu,"选择",() -> select(true));
             showMenu(v,menu);
         });
         header.addView(more);
@@ -352,71 +353,9 @@ final class SavedLibrary extends UiMotion.PageDialog {
         footer.addView(share,-2,dp(48));
     }
 
-    private LinearLayout menu() {
-        var box = Ui.column(host);
-        box.setPadding(0,dp(8),0,dp(8));
-        return box;
-    }
-
-    private TextView option(LinearLayout box,String title,Runnable action) {
-        var row = Ui.text(host,title,15,Ui.ink(host));
-        row.setPadding(dp(20),dp(12),dp(18),dp(12));
-        int icon = title.startsWith("以列表") ? R.drawable.ic_rows : title.startsWith("以网格") ? R.drawable.ic_tiles :
-                title.startsWith("筛选") ? R.drawable.ic_filter : title.equals("选择") ? R.drawable.ic_select :
-                title.equals("分享") ? R.drawable.ic_share_out : title.startsWith("从最近") ? R.drawable.ic_clear_link :
-                title.equals("重新下载") ? R.drawable.ic_refresh :
-                title.equals("保存副本") ? R.drawable.ic_export_copy : 0;
-        if (icon != 0) {
-            var glyph = host.getDrawable(icon).mutate();
-            glyph.setTint(title.startsWith("从最近") ? 0xffd43d39 : Ui.ink(host));
-            row.setCompoundDrawablesRelativeWithIntrinsicBounds(glyph,null,null,null);
-            row.setCompoundDrawablePadding(dp(16));
-        }
-        UiMotion.press(row,.975f);
-        row.setOnClickListener(v -> { popup.dismiss(); action.run(); });
-        box.addView(row,-1,-2);
-        return row;
-    }
-
     private void showMenu(View anchor,LinearLayout box) {
         menuRequest++;
-        if (popup != null && popup.isShowing()) popup.dismiss();
-        View decor = getWindow().getDecorView();
-        var frame = new android.graphics.Rect();
-        decor.getWindowVisibleDisplayFrame(frame);
-        int[] origin = new int[2], location = new int[2];
-        decor.getLocationOnScreen(origin);
-        anchor.getLocationOnScreen(location);
-        if (!frame.intersect(origin[0],origin[1],origin[0]+decor.getWidth(),origin[1]+decor.getHeight())) return;
-        frame.inset(dp(10),dp(10));
-        if (frame.isEmpty()) return;
-        int width = Math.min(dp(206),frame.width());
-        box.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.UNSPECIFIED);
-        int height = Math.min(box.getMeasuredHeight(),frame.height());
-        int below = location[1] + (anchor.getParent()==header ? 0 : anchor.getHeight()+dp(6));
-        int above = location[1] - dp(6) - height;
-        boolean up = below + height > frame.bottom && location[1] - frame.top > frame.bottom - below;
-        int top = Math.max(frame.top,Math.min(up ? above : below,frame.bottom-height));
-        int left = Math.max(frame.left,Math.min(location[0]+anchor.getWidth()-width,frame.right-width));
-        var scroll = new ScrollView(host);
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        scroll.addView(box,-1,-2);
-        popup = new PopupWindow(scroll,width,height,true);
-        popup.setBackgroundDrawable(Ui.shape(Ui.cardColor(host),22,host));
-        popup.setElevation(dp(14));
-        popup.setOutsideTouchable(true);
-        popup.setAnimationStyle(0);
-        popup.setEnterTransition(null);
-        popup.setExitTransition(android.animation.ValueAnimator.areAnimatorsEnabled()
-                ? new android.transition.Fade().setDuration(120) : null);
-        decor.getLocationInWindow(location);
-        popup.showAtLocation(decor,Gravity.TOP|Gravity.LEFT,left-origin[0]+location[0],top-origin[1]+location[1]);
-        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return;
-        scroll.setPivotY(up ? height : 0);
-        scroll.setScaleY(.85f);
-        scroll.setAlpha(0);
-        scroll.animate().alpha(1).scaleY(1).setDuration(175).start();
+        actions.showMenu(anchor,box);
     }
 
     private void share(Set<Uri> files) {
@@ -496,7 +435,7 @@ final class SavedLibrary extends UiMotion.PageDialog {
             }
             selecting = false;
             selected.clear();
-            items = items.stream().filter(item -> !files.contains(item.uri)).toList();
+            items = items.stream().filter(item -> !files.contains(item.uri)).collect(java.util.stream.Collectors.toList());
             filter();
             refresh();
         });

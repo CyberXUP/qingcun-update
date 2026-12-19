@@ -12,7 +12,7 @@
   &nbsp; · &nbsp; <a href="https://github.com/CyberXUP/qingcun-update/issues">反馈问题</a>
 </p>
 
-<p align="center">Android 15 及以上 · 免 Root · 支持深色模式</p>
+<p align="center">Android 13 及以上 · 免 Root · 支持深色模式</p>
 
 > **轻存是由 [CyberXUP](https://github.com/CyberXUP) 维护的非营利项目，源码公开，[禁止商用](LICENSE)。**
 > 如您认为本项目侵犯了您的合法权益，请通过 [GitHub Issues](https://github.com/CyberXUP/qingcun-update/issues) 联系作者。我们会核实并妥善处理。请勿在公开留言中附上个人隐私或登录信息。
@@ -32,7 +32,13 @@
 </p>
 <p align="center"><sub>主页与下载任务 · 任务使用示例内容 · 点图查看原图</sub></p>
 
-下载过程中可以暂停、继续或取消任务。保存完成后，点主页左上角的「最近保存」，按视频或图片浏览、搜索，也可以多选后分享。
+下载过程中可以暂停、继续或取消任务。保存完成后，从主页左上角的侧边栏进入「最近保存」，按视频或图片浏览、搜索，也可以多选后分享。
+
+## 从收藏夹批量下载
+
+在「设置 → 平台登录」登录抖音或 B 站，从主页左上角打开侧边栏，进入「收藏夹」。选择平台和收藏夹后，可搜索、筛选或多选视频下载。再次进入时会先显示上次的结果，再在后台同步。下拉可手动刷新。
+
+在「平台登录」点账号旁的菜单可以切换或退出账号。部分设备需要更新 Android 系统 WebView 才能单独退出一个平台。
 
 ## 留在当前应用里，用悬浮球保存
 
@@ -75,7 +81,7 @@
 
 ## 从源码构建
 
-使用 JDK 17 和 Android SDK Platform 37.0，最低运行版本为 Android 15。用 Android Studio 打开仓库根目录，或将 `ANDROID_HOME` 指向 Android SDK，在 Windows PowerShell 中运行以下命令。macOS 和 Linux 可将 `.\gradlew.bat` 换成 `./gradlew`。
+使用 JDK 17 和 Android SDK Platform 37.0，最低运行版本为 Android 13。用 Android Studio 打开仓库根目录，或将 `ANDROID_HOME` 指向 Android SDK，在 Windows PowerShell 中运行以下命令。macOS 和 Linux 可将 `.\gradlew.bat` 换成 `./gradlew`。
 
 ```powershell
 .\gradlew.bat :app:assembleDebug :app:testDebugUnitTest

@@ -53,7 +53,10 @@ public final class MainActivity extends Activity {
     private TextView downloadCount;
     private View emptyState;
     private boolean openingOverlayPermission;
+    private boolean pendingNotificationRequest;
     private SavedLibrary library;
+    private HomeDrawer drawer;
+    private FavoriteLibrary favorites;
     private SettingsUi preferences;
     private View homeBar, settingsBar;
     private boolean handlesSettingsBack;
@@ -85,12 +88,12 @@ public final class MainActivity extends Activity {
     private android.app.AlertDialog douyinDialog;
     private boolean pendingDouyinForce;
     private boolean syncing;
-    private final java.util.Map<String, TextView> loginStates = new java.util.HashMap<>();
-    private View checkLogins;
+    private AccountSettings accounts;
     private final java.util.Map<String, Button> tutorialLogins = new java.util.HashMap<>();
     private Switch autoDownloadSwitch, highestSwitch, launchSwitch, launchModeSwitch, overlaySwitch;
     private TextView downloadModeHint;
     private static final int PICK_FOLDER = 42;
+    private static final int MANAGE_OVERLAY = 43;
     private final Runnable refresh = this::render;
 
     public static boolean needsTutorial(Context c) {
@@ -101,7 +104,7 @@ public final class MainActivity extends Activity {
         if (Ui.dark(this)) setTheme(R.style.PocketDark);
         super.onCreate(saved);
         app = PocketApp.of(this); app.exiting = false;
-        stripExternalExtras(getIntent(), getInitialCaller());
+        Ui.edgeToEdge(getWindow());
         getIntent().removeExtra(EXTRA_OPEN_MAIN_FROM_OVERLAY);
         if (app.prefs().getBoolean(INTRODUCED, false)) {
             tutorialLaunch = app.overlayOnLaunch();
@@ -147,6 +150,7 @@ public final class MainActivity extends Activity {
         if (saved != null) {
             hideResult = saved.getBoolean("hide_result");
             openingOverlayPermission = saved.getBoolean("overlay_permission_pending");
+            pendingNotificationRequest = saved.getBoolean("notification_permission_pending");
             input.setText(saved.getString("draft", ""));
             tutorialStep = saved.getInt("tutorial_step");
             tutorialOverlay = saved.getBoolean("tutorial_overlay", true);
@@ -171,16 +175,16 @@ public final class MainActivity extends Activity {
         render();
     }
 
-    @Override public void onNewIntent(Intent intent, android.app.ComponentCaller caller) {
-        super.onNewIntent(intent, caller);
-        stripExternalExtras(intent, caller);
+    // Only internal senders can address this activity. LauncherActivity creates a clean intent.
+    @Override public void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
         // A launcher relaunch must preserve a share waiting for the tutorial to finish.
         String pending = onboarding ? getIntent().getStringExtra(EXTRA_SHARED_TEXT) : null;
         if (pending != null && !intent.hasExtra(EXTRA_SHARED_TEXT)) {
             intent.putExtra(EXTRA_SHARED_TEXT, pending)
                     .putExtra(EXTRA_SHARE_DRAFT_ONLY, getIntent().getBooleanExtra(EXTRA_SHARE_DRAFT_ONLY, false));
         }
-        setIntent(intent, caller);
+        setIntent(intent);
         boolean explicitlyOpenMain = intent.getBooleanExtra(EXTRA_OPEN_MAIN_FROM_OVERLAY, false);
         intent.removeExtra(EXTRA_OPEN_MAIN_FROM_OVERLAY);
         if (explicitlyOpenMain) { showTab(false); return; }
@@ -188,18 +192,11 @@ public final class MainActivity extends Activity {
         handleOverlayIntent(intent);
     }
 
-    private static void stripExternalExtras(Intent intent, android.app.ComponentCaller caller) {
-        if (caller != null && caller.getUid() == android.os.Process.myUid()) return;
-        intent.removeExtra(EXTRA_SHARED_TEXT);
-        intent.removeExtra(EXTRA_SHARE_DRAFT_ONLY);
-        intent.removeExtra("enable_overlay");
-        intent.removeExtra(EXTRA_OPEN_MAIN_FROM_OVERLAY);
-    }
-
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putBoolean("hide_result", hideResult);
         out.putBoolean("tutorial_open", onboarding);
         out.putBoolean("overlay_permission_pending", openingOverlayPermission);
+        out.putBoolean("notification_permission_pending", pendingNotificationRequest);
         out.putBoolean("settings_tab", onSettings);
         out.putString("draft", input.getText().toString());
         out.putInt("tutorial_step", tutorialStep);
@@ -242,17 +239,35 @@ public final class MainActivity extends Activity {
         library.show();
     }
 
+    private void openDrawer() {
+        hideKeyboard();
+        if (drawer != null && drawer.getParent() != null) return;
+        drawer = new HomeDrawer(this,this::openLibrary,() -> {
+            favorites = new FavoriteLibrary(this,app);
+            favorites.setOnDismissListener(dialog -> {
+                if (favorites == dialog) favorites = null;
+            });
+            favorites.show();
+        },() -> showTab(true,true));
+        drawer.open(stage);
+    }
+
+    private void closeNavigation() {
+        if (drawer != null) drawer.dismiss();
+        if (favorites != null) favorites.dismiss();
+    }
+
     private View topBar() {
         var bar = Ui.row(this);
         bar.setClipChildren(false);
         bar.setClipToPadding(false);
         bar.setPadding(0, 0, 0, Ui.dp(this, 10));
-        var recent = Ui.iconAction(this, R.drawable.ic_history, "最近保存", this::openLibrary);
-        bar.addView(recent);
+        var menu = Ui.iconAction(this, R.drawable.ic_menu, "打开侧边栏", this::openDrawer);
+        bar.addView(menu);
         bar.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
         var gear = Ui.iconAction(this,R.drawable.ic_settings,"设置",() -> showTab(true,true));
         bar.addView(gear);
-        Ui.floatingSurface(recent);
+        Ui.floatingSurface(menu);
         Ui.floatingSurface(gear);
         return bar;
     }
@@ -281,6 +296,7 @@ public final class MainActivity extends Activity {
     private android.animation.ValueAnimator tabMotion;
 
     private void showTab(boolean settingsTab, boolean animate) {
+        closeNavigation();
         if (library != null) library.dismiss();
         boolean changed = onSettings != settingsTab;
         onSettings = settingsTab;
@@ -499,47 +515,29 @@ public final class MainActivity extends Activity {
         root.setBackgroundColor(preferences.background());
         var list = Ui.column(this);
         var page = new SettingsUi(this,list);
-        root.addView(page.header(appearance ? "悬浮外观" : "平台登录",dialog::closePage),-1,Ui.dp(this,44));
+        var header = page.header(appearance ? "悬浮外观" : "平台登录",dialog::closePage);
+        root.addView(header,-1,Ui.dp(this,44));
         Ui.gap(root,24);
         var scroll = new ScrollView(this);
         scroll.addView(list);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         if (appearance) AppearanceSettings.add(this,page);
         else {
-            addPlatformRows(page);
-            renderSettingsState();
+            accounts = new AccountSettings(this,app,page,header);
+            accounts.render();
         }
         dialog.setContentView(root);
         dialog.setOnDismissListener(d -> {
-            if (homeDialog == dialog) homeDialog = null;
-            if (!appearance) { loginStates.clear(); checkLogins = null; }
+            if (homeDialog != dialog) return;
+            homeDialog = null;
+            if (accounts != null) { accounts.close(); accounts = null; }
         });
         dialog.show();
-    }
-
-    private void addPlatformRows(SettingsUi page) {
-        var login = page.group(null);
-        for (String platform : LoginSessions.PLATFORMS) {
-            var row = page.row(login, LoginSessions.name(platform));
-            var state = Ui.text(this, "尚未检验", 14, Ui.muted(this));
-            state.setMaxLines(2);
-            state.setMaxWidth(Ui.dp(this, 145));
-            state.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            state.setContentDescription(LoginSessions.name(platform) + "登录状态");
-            loginStates.put(platform, state);
-            row.addView(state);
-            row.setOnClickListener(v -> startActivity(LoginActivity.intent(this, platform, false, "")));
-            row.setTooltipText("登录" + LoginSessions.name(platform));
-        }
-        checkLogins = page.link(login, "检验登录态", () -> {
-            if (app.sessions.canCheck()) app.sessions.checkAll();
-            else Toast.makeText(this, "一小时内已检验，继续显示上次结果", Toast.LENGTH_SHORT).show();
-        });
-        page.note("点击平台名称登录。登录仅保存在本应用内。B站未登录时通常只能取得低清画质。");
+        if (!appearance) app.sessions.profiles(false);
     }
 
     private void buildSettings() {
-        settings.removeAllViews(); loginStates.clear();
+        settings.removeAllViews();
         var display = preferences.group(null);
         preferences.choice(display, "外观", new String[]{"系统", "浅色", "深色"},
                 Ui.themeMode(this), null, mode -> {
@@ -839,9 +837,17 @@ public final class MainActivity extends Activity {
         permissionAfterTutorial = false;
         closeOnboarding();
         if (updates != null) updates.automatic();
+        pendingNotificationRequest = firstRun;
         if (enable && !app.overlayRunning) enableOverlay();
         else if (!enable && app.overlayRunning) disableOverlay();
-        else if (!enable && firstRun && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+        requestFirstRunNotifications();
+    }
+
+    private void requestFirstRunNotifications() {
+        // Wait for the overlay settings screen to close before showing another system prompt.
+        if (!pendingNotificationRequest || openingOverlayPermission || isFinishing()) return;
+        pendingNotificationRequest = false;
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
     }
 
@@ -860,6 +866,15 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == MANAGE_OVERLAY) {
+            // A tile launch can resume this activity before Settings even opens.
+            // Settings returns no grant result, so check the permission when it closes.
+            boolean requested = openingOverlayPermission;
+            openingOverlayPermission = false;
+            if (requested && app.overlayAllowed() && !app.overlayRunning) startOverlay(true);
+            render();
+            return;
+        }
         if (request != PICK_FOLDER || result != RESULT_OK || data == null || data.getData() == null) return;
         try {
             Uri tree = data.getData();
@@ -886,9 +901,12 @@ public final class MainActivity extends Activity {
 
     private void enableOverlay() {
         if (!app.overlayAllowed()) {
+            if (openingOverlayPermission) return;
             openingOverlayPermission = true;
-            try { startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))); }
-            catch (android.content.ActivityNotFoundException e) {
+            try {
+                startActivityForResult(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName())), MANAGE_OVERLAY);
+            } catch (android.content.ActivityNotFoundException | SecurityException e) {
                 openingOverlayPermission = false;
                 Toast.makeText(this, "请在系统设置中允许悬浮窗", Toast.LENGTH_LONG).show();
                 render();
@@ -915,10 +933,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume(); app.watch(refresh);
-        if (openingOverlayPermission) {
-            openingOverlayPermission = false;
-            if (app.overlayAllowed()) enableOverlay();
-        }
+        requestFirstRunNotifications();
+        if (favorites != null) favorites.returnFromLogin();
         app.sessions.checkAll();
         if (updates != null) updates.resume();
         render();
@@ -932,8 +948,10 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        closeNavigation();
         if (tabMotion != null) { tabMotion.removeAllListeners(); tabMotion.cancel(); }
         if (library != null) library.dismiss();
+        if (accounts != null) accounts.close();
         if (homeDialog != null) homeDialog.dismiss();
         if (updates != null) updates.close();
         if (douyinDialog != null) {
@@ -1008,12 +1026,7 @@ public final class MainActivity extends Activity {
                     + "\n图片 " + app.relativeSavePath(android.os.Environment.DIRECTORY_PICTURES)
                 : app.prefs().getString(PocketApp.SAVE_TREE_NAME, "所选文件夹"));
         if (restoreSavePath != null) UiMotion.visible(restoreSavePath,app.customSavePath());
-        for (var entry : loginStates.entrySet()) {
-            var result = app.sessions.state(entry.getKey()); boolean success = result.loggedIn();
-            entry.getValue().setText(result.message());
-            entry.getValue().setTextColor(success ? Ui.success(this) : result.status() == LoginState.Status.UNKNOWN ? Ui.warning(this) : Ui.muted(this));
-        }
-        if (checkLogins != null) UiMotion.enabled(checkLogins,!app.sessions.checking(),.5f);
+        if (accounts != null) accounts.render();
     }
 
     /** Parse selection and transfer progress live in separate sections. */

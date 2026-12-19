@@ -29,25 +29,80 @@ final class PreviewImages {
     }
 
     static void loadCover(ImageView view, String url, String referer) {
-        view.setTag(url);
+        loadImage(view,url,referer,true);
+    }
+
+    static void favorite(ImageView view, Favorites.Video video, FavoriteStore store,boolean sameWork) {
+        if (!sameWork) view.setImageDrawable(null);
+        String url = video.cover();
+        String id = video.link().videoId();
+        var file = store.thumbnail(id);
+        if (file == null) return;
+        var token = new Object();
+        view.setTag(token);
+        var cached = url.isBlank() ? null : CACHE.get(url);
+        if (cached != null) {
+            view.setImageBitmap(cached);
+            return;
+        }
+        var target = new WeakReference<>(view);
+        boolean showLocal = view.getDrawable() == null;
+        WORKERS.execute(() -> {
+            if (target.get() == null || store.thumbnail(id)==null) return;
+            if (showLocal && file.isFile()) {
+                var image = BitmapFactory.decodeFile(file.getPath());
+                if (image != null) MAIN.post(() -> {
+                    var v = target.get();
+                    if (v != null && v.getTag()==token) v.setImageBitmap(image);
+                });
+            }
+            if (url.isBlank()) return;
+            try {
+                var image = read(url,video.link().referer(),video.link().platform());
+                if (image == null || store.thumbnail(id)==null) return;
+                CACHE.put(url,image);
+                MAIN.post(() -> {
+                    var v = target.get();
+                    if (v == null || v.getTag()!=token) return;
+                    boolean enter = v.getDrawable()==null;
+                    v.setImageBitmap(image);
+                    if (enter && UiMotion.canAnimate(v)) UiMotion.enter(v,0);
+                });
+                float scale = Math.min(1f,320f/Math.max(image.getWidth(),image.getHeight()));
+                Bitmap thumb = Bitmap.createScaledBitmap(image,Math.max(1,Math.round(image.getWidth()*scale)),
+                        Math.max(1,Math.round(image.getHeight()*scale)),true);
+                var bytes = new ByteArrayOutputStream();
+                if (thumb.compress(Bitmap.CompressFormat.JPEG,80,bytes)) store.saveThumbnail(id,bytes.toByteArray());
+            } catch (java.io.IOException | IllegalArgumentException ignored) {}
+        });
+    }
+
+    static void avatar(ImageView view, String url, String referer) {
+        view.setImageDrawable(null);
+        loadImage(view,url,referer,false);
+    }
+
+    private static void loadImage(ImageView view, String url, String referer, boolean cache) {
+        Object request = cache ? url : new Object();
+        view.setTag(request);
         if (url == null || url.isBlank()) return;
-        var cached = CACHE.get(url);
+        var cached = cache ? CACHE.get(url) : null;
         if (cached != null) { view.setImageBitmap(cached); return; }
         var target = new WeakReference<>(view);
         String platform = ShareLink.platformForHost(URI.create(referer).getHost());
         WORKERS.execute(() -> {
             if (target.get() == null) return;
-            Bitmap image = CACHE.get(url);
+            Bitmap image = cache ? CACHE.get(url) : null;
             if (image == null) {
                 try { image = read(url, referer, platform); }
                 catch (java.io.IOException | IllegalArgumentException ignored) { return; }
                 if (image == null) return;
-                CACHE.put(url, image);
+                if (cache) CACHE.put(url, image);
             }
             Bitmap result = image;
             MAIN.post(() -> {
                 var output = target.get();
-                if (output != null && url.equals(output.getTag())) {
+                if (output != null && request.equals(output.getTag())) {
                     output.setImageBitmap(result);
                     if (UiMotion.canAnimate(output)) UiMotion.enter(output,0);
                 }

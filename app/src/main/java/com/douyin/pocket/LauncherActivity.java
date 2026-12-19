@@ -11,7 +11,8 @@ public final class LauncherActivity extends Activity {
         PocketApp app = PocketApp.of(this);
         app.exiting = false;
         try {
-            if (app.overlayOnLaunch() && app.overlayLaunchMode()
+            if (!android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES.equals(getIntent().getAction())
+                    && app.overlayOnLaunch() && app.overlayLaunchMode()
                     && !MainActivity.needsTutorial(this) && app.overlayAllowed()) {
                 if (app.startOverlay(true)) return;
             }

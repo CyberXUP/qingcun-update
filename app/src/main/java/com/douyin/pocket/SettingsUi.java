@@ -74,7 +74,7 @@ final class SettingsUi {
 
     View header(Runnable back) { return header("常规",back); }
 
-    View header(String name, Runnable back) {
+    FrameLayout header(String name, Runnable back) {
         var bar = new FrameLayout(host);
         bar.setClipToPadding(false);
         bar.setClipChildren(false);
@@ -84,14 +84,18 @@ final class SettingsUi {
         var arrow = mark(Mark.BACK, ink);
         arrow.setContentDescription(name.equals("常规") ? "返回下载" : "返回");
         arrow.setFocusable(true);
-        arrow.setBackground(new RippleDrawable(ColorStateList.valueOf(0x20000000),
-                Ui.shape(surface, 22, host), null));
-        arrow.setElevation(dp(6));
-        arrow.setOutlineSpotShadowColor(0x38000000);
-        UiMotion.press(arrow);
         arrow.setOnClickListener(v -> back.run());
-        bar.addView(arrow, new FrameLayout.LayoutParams(dp(44),dp(44), Gravity.START));
+        addHeaderButton(bar,arrow,Gravity.START);
         return bar;
+    }
+
+    void addHeaderButton(FrameLayout bar, View button, int edge) {
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x20000000),
+                Ui.shape(surface,22,host),null));
+        button.setElevation(dp(6));
+        button.setOutlineSpotShadowColor(0x38000000);
+        UiMotion.press(button);
+        bar.addView(button,new FrameLayout.LayoutParams(dp(44),dp(44),edge | Gravity.CENTER_VERTICAL));
     }
 
     LinearLayout group(String title) {
@@ -205,14 +209,32 @@ final class SettingsUi {
 
     void close() { if (menu != null) menu.dismiss(); }
 
+    View folderArrow() { return mark(Mark.DOWN,ink); }
+
+    void videoActions(View anchor,String[] options,IntConsumer apply) {
+        open(anchor,null,options,-1,null,apply,dp(176));
+    }
+
+    void accountActions(View anchor,String[] names,IntConsumer apply) {
+        open(anchor,null,names,-1,null,apply,dp(180));
+    }
+
+    void folders(View anchor, View arrow, String[] names, int current, IntConsumer apply) {
+        if (names.length > 0) open(anchor,arrow,names,current,null,apply,dp(200));
+    }
+
     private void open(View anchor, View arrow, String[] options, int selected, int[] colors, IntConsumer apply) {
+        open(anchor,arrow,options,selected,colors,apply,Math.min(anchor.getWidth(),dp(200)));
+    }
+
+    private void open(View anchor, View arrow, String[] options, int selected, int[] colors, IntConsumer apply, int width) {
         close();
         var list = Ui.column(host);
         list.setPadding(0,dp(8),0,dp(8));
         var scroll = new ScrollView(host);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(list);
-        int width = Math.min(anchor.getWidth(), dp(200));
+
         var popup = new PopupWindow(scroll, width, WRAP_CONTENT, true);
         popup.setIsClippedToScreen(true);
         for (int i=0; i<options.length; i++) {
@@ -256,17 +278,19 @@ final class SettingsUi {
         }
         popup.setOnDismissListener(() -> {
             if (menu == popup) menu = null;
-            arrow.animate().rotation(0).setDuration(animate ? 145 : 0).start();
+            if (arrow != null) arrow.animate().rotation(0).setDuration(animate ? 145 : 0).start();
             anchor.setStateDescription("已收起");
         });
         menu = popup;
         anchor.setStateDescription("已展开");
-        arrow.animate().rotation(180).setDuration(animate ? 180 : 0).start();
+        if (arrow != null) arrow.animate().rotation(180).setDuration(animate ? 180 : 0).start();
         try { popup.showAsDropDown(anchor,0,0,Gravity.END); }
         catch (android.view.WindowManager.BadTokenException e) {
             menu = null;
-            arrow.animate().cancel();
-            arrow.setRotation(0);
+            if (arrow != null) {
+                arrow.animate().cancel();
+                arrow.setRotation(0);
+            }
             anchor.setStateDescription("已收起");
             return;
         }
@@ -279,6 +303,7 @@ final class SettingsUi {
             panel.animate().scaleX(1).scaleY(1).setDuration(210)
                     .setInterpolator(new PathInterpolator(.2f,.85f,.25f,1f)).start();
         }
+        if (selected < 0) return;
         // Position the selected row before the first drawing pass.
         scroll.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override public void onLayoutChange(View v,int l,int t,int r,int b,int ol,int ot,int or,int ob) {

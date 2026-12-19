@@ -1,11 +1,16 @@
 # 第三方组件与许可
 
-轻存的[非商业使用许可](LICENSE)只约束作者有权许可的内容。下列组件保留原作者的权利和原有许可。版本以轻存 3.0.9 公开工程的构建配置和 Gradle 解析结果为准。
+轻存的[非商业使用许可](LICENSE)只约束作者有权许可的内容。下列组件保留原作者的权利和原有许可。版本以轻存 3.0.10 公开工程的构建配置和 Gradle 解析结果为准。
 
 ## 应用运行时
 
 | 组件 | 版本 | 许可 |
 | --- | --- | --- |
+| [AndroidX WebKit](https://developer.android.com/jetpack/androidx/releases/webkit#1.14.0) | androidx.webkit:webkit:1.14.0 | [Apache-2.0](licenses/Apache-2.0.txt) |
+| [AndroidX 注解库](https://developer.android.com/jetpack/androidx/releases/annotation) | annotation / annotation-jvm 1.8.1、annotation-experimental 1.4.1 | Apache-2.0 |
+| [AndroidX Core](https://developer.android.com/jetpack/androidx/releases/core)、VersionedParcelable 和 Collection | core 1.1.0、versionedparcelable 1.1.0、collection 1.0.0 | Apache-2.0 |
+| [AndroidX Lifecycle](https://developer.android.com/jetpack/androidx/releases/lifecycle) 和 Arch Core | lifecycle-runtime、lifecycle-common、core-common 2.0.0 | Apache-2.0 |
+| [JSpecify](https://github.com/jspecify/jspecify) | org.jspecify:jspecify:1.0.0 | Apache-2.0 |
 | [Kotlin 标准库](https://github.com/JetBrains/kotlin/tree/v2.2.10/libraries/stdlib) | org.jetbrains.kotlin:kotlin-stdlib:2.2.10 | [Apache-2.0](licenses/Apache-2.0.txt)，部分代码另有说明 |
 | [JetBrains Java Annotations](https://repo.maven.apache.org/maven2/org/jetbrains/annotations/13.0/annotations-13.0.pom) | org.jetbrains:annotations:13.0 | Apache-2.0 |
 
