@@ -17,7 +17,7 @@ final class LibraryEmptyState extends LinearLayout {
         setOrientation(VERTICAL);
         setGravity(Gravity.CENTER);
         int side = Ui.dp(c,16);
-        setPadding(side,0,side,Ui.dp(c,80));
+        setPadding(side,0,side,Ui.dp(c,Ui.wide(c) ? 0 : 80));
         tile = new ImageView(c);
         tile.setBackground(Ui.shape(Ui.dark(c) ? 0xff2b2b2d : 0xffe9e9e9,10,c));
         tile.setColorFilter(Ui.ink(c));
@@ -36,6 +36,11 @@ final class LibraryEmptyState extends LinearLayout {
         detail = Ui.text(c,"",14,Ui.muted(c));
         detail.setGravity(Gravity.CENTER);
         addView(detail,-1,-2);
+    }
+
+    void setSearchSpace(boolean visible) {
+        int bottom = Ui.dp(getContext(),visible && !Ui.wide(getContext()) ? 80 : 0);
+        if (getPaddingBottom()!=bottom) setPadding(getPaddingLeft(),0,getPaddingRight(),bottom);
     }
 
     void loading(String text) {

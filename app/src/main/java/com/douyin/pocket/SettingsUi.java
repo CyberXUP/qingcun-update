@@ -26,6 +26,8 @@ final class SettingsUi {
     private PopupWindow menu;
     private final int ink, muted, border, surface;
 
+    SettingsUi(Context host) { this(host,Ui.column(host)); }
+
     SettingsUi(Context host, LinearLayout page) {
         this.host = host;
         this.page = page;
@@ -81,12 +83,16 @@ final class SettingsUi {
         var title = text(name, ink);
         title.setAccessibilityHeading(true);
         bar.addView(title, new FrameLayout.LayoutParams(-2,-2, Gravity.CENTER));
+        addBackButton(bar, name.equals("常规") ? "返回下载" : "返回", back);
+        return bar;
+    }
+
+    void addBackButton(FrameLayout bar, String description, Runnable back) {
         var arrow = mark(Mark.BACK, ink);
-        arrow.setContentDescription(name.equals("常规") ? "返回下载" : "返回");
+        arrow.setContentDescription(description);
         arrow.setFocusable(true);
         arrow.setOnClickListener(v -> back.run());
         addHeaderButton(bar,arrow,Gravity.START);
-        return bar;
     }
 
     void addHeaderButton(FrameLayout bar, View button, int edge) {
@@ -106,6 +112,10 @@ final class SettingsUi {
             heading.setPadding(dp(20),0,0,dp(6));
             page.addView(heading);
         }
+        return addGroup(page);
+    }
+
+    LinearLayout addGroup(LinearLayout parent) {
         var group = Ui.column(host);
         group.setBackground(Ui.shape(surface,27,host));
         // Draw the continuous outline over pressed rows and divider ends.
@@ -115,7 +125,7 @@ final class SettingsUi {
         var rule = Ui.shape(border,0,host);
         rule.setSize(1, Math.max(1,dp(.8f)));
         group.setDividerDrawable(rule);
-        page.addView(group, new LinearLayout.LayoutParams(-1,-2));
+        parent.addView(group, new LinearLayout.LayoutParams(-1,-2));
         return group;
     }
 
@@ -214,7 +224,7 @@ final class SettingsUi {
             UiMotion.enter(value,4);
             if (selectedDot != null) UiMotion.pop(selectedDot);
             apply.accept(i);
-        },Math.max(dp(168),Math.min(anchor.getWidth(),dp(200)))));
+        },Math.max(dp(168),Math.min(anchor.getWidth(),dp(200))),false));
         return anchor;
     }
 
@@ -235,16 +245,27 @@ final class SettingsUi {
     record Action(int icon,String title,Runnable callback) {}
 
     void accountActions(View anchor,Action... actions) {
+        actions(anchor,false,actions);
+    }
+
+    boolean menuShowing() { return menu != null && menu.isShowing(); }
+
+    void bottomActions(View anchor,Action... actions) {
+        actions(anchor,true,actions);
+    }
+
+    private void actions(View anchor,boolean fromBottom,Action[] actions) {
         var labels = java.util.Arrays.stream(actions).map(Action::title).toArray(String[]::new);
-        open(anchor,null,labels,-1,i -> glyph(actions[i].icon()),i -> actions[i].callback().run(),dp(180));
+        open(anchor,null,labels,-1,i -> glyph(actions[i].icon()),i -> actions[i].callback().run(),
+                dp(fromBottom ? 196 : 180),fromBottom);
     }
 
     void folders(View anchor, View arrow, String[] names, int current, IntConsumer apply) {
-        if (names.length > 0) open(anchor,arrow,names,current,i -> glyph(R.drawable.ic_folder),apply,dp(216));
+        if (names.length > 0) open(anchor,arrow,names,current,i -> glyph(R.drawable.ic_folder),apply,dp(216),false);
     }
 
     private void open(View anchor, View arrow, String[] options, int selected,
-                      java.util.function.IntFunction<View> leading, IntConsumer apply, int width) {
+                      java.util.function.IntFunction<View> leading, IntConsumer apply, int width, boolean fromBottom) {
         close();
         var list = Ui.column(host);
         list.setPadding(0,dp(8),0,dp(8));
@@ -270,7 +291,7 @@ final class SettingsUi {
             item.setOnClickListener(v -> { popup.dismiss(); apply.accept(index); });
             list.addView(item,new LinearLayout.LayoutParams(-1,-2));
         }
-        popup.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);
+        popup.setInputMethodMode(fromBottom ? PopupWindow.INPUT_METHOD_NEEDED : PopupWindow.INPUT_METHOD_NOT_NEEDED);
         popup.setOutsideTouchable(true);
         popup.setBackgroundDrawable(Ui.shape(surface,22,host));
         popup.setElevation(dp(22));
@@ -280,7 +301,7 @@ final class SettingsUi {
         scroll.setClipToOutline(true);
         list.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.UNSPECIFIED);
-        int height = Math.min(list.getMeasuredHeight(), popup.getMaxAvailableHeight(anchor,0,true) - dp(8));
+        int height = Math.min(list.getMeasuredHeight(), popup.getMaxAvailableHeight(anchor,0,!fromBottom) - dp(8));
         popup.setHeight(Math.max(dp(48),height));
         boolean animate = ValueAnimator.areAnimatorsEnabled();
         if (animate) {
@@ -301,7 +322,9 @@ final class SettingsUi {
         menu = popup;
         anchor.setStateDescription("已展开");
         if (arrow != null) arrow.animate().rotation(180).setDuration(animate ? 180 : 0).start();
-        try { popup.showAsDropDown(anchor,0,0,Gravity.END); }
+        try {
+            popup.showAsDropDown(anchor,0,fromBottom ? -dp(8) : 0,fromBottom ? Gravity.START : Gravity.END);
+        }
         catch (android.view.WindowManager.BadTokenException e) {
             menu = null;
             if (arrow != null) {
@@ -313,7 +336,7 @@ final class SettingsUi {
         }
         if (animate) {
             View panel = scroll.getRootView();
-            panel.setPivotX(width);
+            panel.setPivotX(fromBottom ? 0 : width);
             panel.setPivotY(popup.isAboveAnchor() ? height : 0);
             panel.setScaleX(.92f);
             panel.setScaleY(.74f);

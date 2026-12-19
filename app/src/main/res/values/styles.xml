@@ -25,9 +25,9 @@
         <item name="android:windowCloseOnTouchOutside">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:backgroundDimEnabled">true</item>
-        <item name="android:backgroundDimAmount">0.25</item>
-        <item name="android:windowMinWidthMajor">92%</item>
-        <item name="android:windowMinWidthMinor">92%</item>
+        <item name="android:backgroundDimAmount">0.60</item>
+        <item name="android:windowMinWidthMajor">80%</item>
+        <item name="android:windowMinWidthMinor">80%</item>
     </style>
     <style name="PocketDark" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowLightStatusBar">false</item>
@@ -42,9 +42,9 @@
         <item name="android:windowCloseOnTouchOutside">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:backgroundDimEnabled">true</item>
-        <item name="android:backgroundDimAmount">0.35</item>
-        <item name="android:windowMinWidthMajor">92%</item>
-        <item name="android:windowMinWidthMinor">92%</item>
+        <item name="android:backgroundDimAmount">0.60</item>
+        <item name="android:windowMinWidthMajor">80%</item>
+        <item name="android:windowMinWidthMinor">80%</item>
     </style>
     <style name="GlassPanel" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>

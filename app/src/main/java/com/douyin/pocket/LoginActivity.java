@@ -8,7 +8,10 @@ import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.LinearLayout;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.Toast;
 
 public final class LoginActivity extends Activity {
     static final String RETRY_TASK = "retry_download_task";
@@ -16,8 +19,12 @@ public final class LoginActivity extends Activity {
     private PocketApp app;
     private String platform,retryUrl;
     private boolean returned,returnToOverlay,resumed,retryAutomatically,firstDouyinParse;
-    private android.widget.TextView status;
-    private android.widget.Button desktop;
+    private SettingsUi controls;
+    private FrameLayout bottom;
+    private boolean menuHidden;
+    private int scrollDistance;
+    private boolean manualCheck;
+    private Toast message;
     private boolean desktopMode=true;
     private final Runnable poll=this::check;
     static Intent intent(android.content.Context context,String platform,boolean overlay,String retryUrl){
@@ -45,46 +52,128 @@ public final class LoginActivity extends Activity {
         if(b!=null)desktopMode=b.getBoolean("desktop",true);
         if(!firstDouyinParse&&!getIntent().getBooleanExtra(RETRY_TASK,false)&&app.resolving)app.cancelResolve();
         if(OverlayService.current!=null)OverlayService.current.showLoginWindow(true);
-        var root=Ui.column(this);root.setBackgroundColor(Ui.bg(this));
+        var root=new FrameLayout(this);root.setBackgroundColor(Ui.bg(this));
         root.setOnApplyWindowInsetsListener((view,insets)->{
             var bars=insets.getInsets(android.view.WindowInsets.Type.systemBars()|android.view.WindowInsets.Type.displayCutout()|android.view.WindowInsets.Type.ime());
             view.setPadding(bars.left,bars.top,bars.right,bars.bottom);return insets;
         });
-        var toolbar=Ui.column(this);toolbar.setPadding(Ui.dp(this,12),Ui.dp(this,6),Ui.dp(this,12),Ui.dp(this,6));
-        toolbar.addView(Ui.heading(this,LoginSessions.name(platform)+"登录 / 验证",17));
-        status=Ui.text(this,"登录成功后自动返回 · 可双指缩放",12,Ui.muted(this));toolbar.addView(status);
-        var actions=new LinearLayout(this);var back=Ui.button(this,"返回",false,this::finish);var check=Ui.button(this,"检查并返回",true,this::check);
-        desktop=Ui.button(this,desktopMode?"切手机版":"切电脑版",false,()->{
-            desktopMode=!desktopMode;desktop.setText(desktopMode?"切手机版":"切电脑版");
-            web.getSettings().setUserAgentString(desktopMode?HttpAccess.DESKTOP:HttpAccess.MOBILE);web.loadUrl(LoginSessions.loginUrl(platform));
-        });
-        for(var button:new android.widget.Button[]{back,check,desktop}){
-            button.setPadding(Ui.dp(this,4),Ui.dp(this,5),Ui.dp(this,4),Ui.dp(this,5));
-            var lp = new LinearLayout.LayoutParams(0,-2,1);
-            if(actions.getChildCount()>0) lp.setMarginStart(Ui.dp(this,8));
-            actions.addView(button,lp);
-        }
-        toolbar.addView(actions);root.addView(toolbar);
         web=new WebView(this);web.setContentDescription(LoginSessions.name(platform)+"全屏登录网页");web.setBackgroundColor(android.graphics.Color.WHITE);LoginSessions.configure(web);
-        web.getSettings().setUserAgentString(desktopMode?HttpAccess.DESKTOP:HttpAccess.MOBILE);
+        applyPageMode();
         web.setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest request) {
                 if(!request.isForMainFrame())return !"https".equals(request.getUrl().getScheme());
                 return !LoginSessions.allowed(platform,request.getUrl().toString());
             }
+            @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap icon) {
+                scrollDistance = 0;
+                slideMenu(false);
+            }
             @Override public void onPageFinished(WebView view,String url){if(resumed){app.main.removeCallbacks(poll);app.main.postDelayed(poll,900);}}
             @Override public void onReceivedError(WebView view,WebResourceRequest request,WebResourceError error){
-                if(request.isForMainFrame()){
-                    status.setText("无法打开登录页，请检查网络后重试。");
-                    status.setTextColor(Ui.warning(LoginActivity.this));
-                }
+                if(request.isForMainFrame() && resumed && !isFinishing())
+                    notifyUser("无法打开登录页，请检查网络后重试。");
             }
         });
-        root.addView(web,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
-        UiMotion.enter(toolbar,6);
+        root.addView(web,new FrameLayout.LayoutParams(-1,-1));
+        controls = new SettingsUi(this);
+        var top = floatingControl(root,Gravity.TOP);
+        controls.addBackButton(top,"返回",this::finish);
+        bottom = floatingControl(root,Gravity.BOTTOM);
+        var more = Ui.iconAction(this,R.drawable.ic_more,"更多操作",this::showActions);
+        controls.addHeaderButton(bottom,more,Gravity.START);
+        web.setOnScrollChangeListener((v,x,y,oldX,oldY) -> onPageScroll(y,oldY));
+        setContentView(root);
+        UiMotion.enter(top,6);
+        UiMotion.enter(bottom,6);
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if(b==null||web.restoreState(b.getBundle("login_web"))==null)web.loadUrl(LoginSessions.loginUrl(platform));
     }
+    private void onPageScroll(int y,int oldY) {
+        if (y == oldY || controls.menuShowing() || !resumed) return;
+        if (y <= 0) {
+            scrollDistance = 0;
+            slideMenu(false);
+            return;
+        }
+        int delta = y - Math.max(0,oldY);
+        // Count only travel towards the next state, with a shorter return gesture.
+        scrollDistance = Math.max(0,scrollDistance + (menuHidden ? -delta : delta));
+        if (scrollDistance >= Ui.dp(this,menuHidden ? 10 : 20)) {
+            scrollDistance = 0;
+            slideMenu(!menuHidden);
+        }
+    }
+
+    private void slideMenu(boolean hide) {
+        if (menuHidden == hide || bottom.getHeight() == 0) return;
+        menuHidden = hide;
+        bottom.clearAnimation();
+        bottom.animate().cancel();
+        bottom.setVisibility(android.view.View.VISIBLE);
+        float target = hide ? bottom.getHeight() + Ui.dp(this,8) : 0f;
+        Runnable finish = () -> {
+            if (menuHidden) bottom.setVisibility(android.view.View.INVISIBLE);
+        };
+        if (UiMotion.canAnimate(bottom)) {
+            bottom.animate().translationY(target).setDuration(hide ? 190 : 235)
+                    .setInterpolator(new android.view.animation.PathInterpolator(.22f,.72f,.18f,1f))
+                    .withEndAction(finish).start();
+        } else {
+            bottom.setTranslationY(target);
+            finish.run();
+        }
+    }
+
+    private FrameLayout floatingControl(FrameLayout root,int edge) {
+        // Keep a soft outline on white web pages even when system shadows are disabled.
+        var holder = new FrameLayout(this);
+        int pad = Ui.dp(this,14);
+        int size = Ui.dp(this,44) + 2*pad;
+        holder.setPadding(pad,pad,pad,pad);
+        holder.setClipToPadding(false);
+        var shadow = new android.graphics.drawable.GradientDrawable();
+        shadow.setGradientType(android.graphics.drawable.GradientDrawable.RADIAL_GRADIENT);
+        shadow.setGradientCenter(.5f,.53f);
+        shadow.setGradientRadius(size/2f);
+        shadow.setColors(new int[]{0x36000000,0x30000000,0x13000000,0x00000000},
+                new float[]{0,.57f,.72f,1});
+        holder.setBackground(shadow);
+        var bounds = new FrameLayout.LayoutParams(size,size,Gravity.START | edge);
+        bounds.setMarginStart(Ui.dp(this,4));
+        if (edge == Gravity.BOTTOM) bounds.bottomMargin = Ui.dp(this,6);
+        root.addView(holder,bounds);
+        return holder;
+    }
+
+    private void applyPageMode() {
+        web.getSettings().setUserAgentString(desktopMode ? HttpAccess.DESKTOP : HttpAccess.MOBILE);
+        // The Bilibili desktop login form uses a fixed-width layout even with a mobile viewport.
+        int width = getWindowManager().getCurrentWindowMetrics().getBounds().width();
+        web.setInitialScale(desktopMode && platform.equals("bili") ? Math.max(1,width*100/1200) : 0);
+    }
+
+    private void showActions(android.view.View more) {
+        controls.bottomActions(more,
+                new SettingsUi.Action(R.drawable.ic_select,"检查并返回",() -> {
+                    manualCheck = true;
+                    notifyUser("正在检查登录状态…");
+                    check();
+                }),
+                new SettingsUi.Action(R.drawable.ic_refresh,"刷新网页",web::reload),
+                new SettingsUi.Action(desktopMode ? R.drawable.ic_mobile : R.drawable.ic_display,
+                        desktopMode ? "切换到手机版" : "切换到电脑版",() -> {
+                    desktopMode = !desktopMode;
+                    applyPageMode();
+                    web.loadUrl(LoginSessions.loginUrl(platform));
+                }));
+    }
+
+    private void notifyUser(String text) {
+        if (message != null) message.cancel();
+        message = Toast.makeText(this,text,Toast.LENGTH_SHORT);
+        message.show();
+    }
+
     private void check(){
         if(!resumed||returned||isFinishing())return;
         app.main.removeCallbacks(poll);app.main.postDelayed(poll,4000);
@@ -107,7 +196,10 @@ public final class LoginActivity extends Activity {
                         else app.submit(link.url(),true,retryAutomatically);
                     },350);
             }
-        }else{status.setText(result.message()+" · 完成登录后会自动返回");status.setTextColor(result.status()==LoginState.Status.UNKNOWN?Ui.warning(this):Ui.muted(this));}
+        } else if (manualCheck) {
+            notifyUser(result.message() + "，登录成功后会自动返回");
+        }
+        manualCheck = false;
     }
     @Override protected void onResume(){super.onResume();resumed=true;app.main.postDelayed(poll,1200);}
     @Override protected void onPause(){resumed=false;app.main.removeCallbacks(poll);super.onPause();}
@@ -125,10 +217,14 @@ public final class LoginActivity extends Activity {
 
     @Override protected void onDestroy() {
         resumed=false;app.main.removeCallbacks(poll);
+        if (controls != null) controls.close();
+        if (bottom != null) bottom.animate().cancel();
+        if (web != null) web.setOnScrollChangeListener(null);
+        if (message != null) message.cancel();
         if(web!=null){
             app.sessions.detach(web);
             web.stopLoading();
-            if(web.getParent() instanceof LinearLayout root)root.removeView(web);
+            if(web.getParent() instanceof ViewGroup root)root.removeView(web);
             web.destroy();web=null;
         }
         CookieManager.getInstance().flush();

@@ -150,7 +150,7 @@ public final class MediaParser {
         return "";
     }
 
-    private static JSONArray albumImages(JSONObject detail){
+    static JSONArray albumImages(JSONObject detail){
         JSONObject post=detail.optJSONObject("image_post_info");
         if(post!=null)for(String key:new String[]{"images","image_list"}){
             JSONArray list=post.optJSONArray(key);if(list!=null&&list.length()>0)return list;

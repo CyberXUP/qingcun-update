@@ -39,7 +39,11 @@ public final class FavoritesTest {
         var folders = api.folders();
         assertEquals(2,folders.size());
         assertEquals("全部收藏",folders.get(0).name());
-        assertEquals(1,api.new Pages(folders.get(0)).load().videos().size());
+        var all = api.new Pages(folders.get(0)).load().videos();
+        assertEquals(2,all.size());
+        assertFalse(all.get(0).photo());
+        assertTrue(all.get(1).photo());
+        assertEquals("https://www.douyin.com/note/8100000000000000101",all.get(1).link().url());
         var work = api.new Pages(folders.get(1)).load().videos().get(0);
         assertEquals("https://www.douyin.com/video/8100000000000000102",work.link().url());
         assertTrue(work.matches("alice"));

@@ -11,7 +11,8 @@ import org.json.JSONObject;
 
 /** Account-scoped, read-only favorites. Never persist account identifiers or cover URLs. */
 final class Favorites {
-    static final String BILI = "bili", DOUYIN = "douyin";
+    static final String BILI = "bili", DOUYIN = "douyin", XHS = "xhs";
+    static final List<String> PLATFORMS = List.of(DOUYIN,BILI,XHS);
     static final String API = "https://api.bilibili.com/x/v3/fav/";
     static final String WEB = "/aweme/v1/web/";
     private static final String QUERY = "device_platform=webapp&aid=6383&channel=channel_pc_web"
@@ -19,7 +20,8 @@ final class Favorites {
     private static final String VERSION = "&version_code=290100&version_name=29.1.0";
 
     record Folder(String id, String name) {}
-    record Video(ShareLink link, String title, String author, String cover) {
+    record Video(ShareLink link, String title, String author, String cover,boolean photo) {
+        Video(ShareLink link,String title,String author,String cover) { this(link,title,author,cover,false); }
         boolean matches(String q) {
             return q.isEmpty() || (title + " " + author).toLowerCase(java.util.Locale.ROOT).contains(q);
         }
@@ -36,6 +38,7 @@ final class Favorites {
     private final boolean bili;
     private final Reader reader;
     Favorites(String platform, Reader reader) {
+        if (!BILI.equals(platform) && !DOUYIN.equals(platform)) throw new IllegalArgumentException();
         bili = BILI.equals(platform);
         this.reader = reader;
     }
@@ -164,6 +167,10 @@ final class Favorites {
                 title.isEmpty() ? vid : title, name(item.optJSONObject("upper"), "name"), cover);
     }
 
+    static ShareLink douyinLink(String id,boolean photo) {
+        return photo ? ShareLink.fromUrl("https://www.douyin.com/note/" + id) : ShareLink.ofId(id);
+    }
+
     private static Video douyinVideo(JSONObject row) throws IOException {
         JSONObject item = row.optJSONObject("aweme_info");
         if (row.has("aweme_info") && row.isNull("aweme_info")) return null;
@@ -171,9 +178,9 @@ final class Favorites {
         String aid = name(item, "aweme_id");
         if (aid.isEmpty()) aid = name(row, "aweme_id");
         if (!aid.matches("[1-9][0-9]{7,24}")) throw invalid();
-        if (item.optInt("aweme_type") == 68
-                || item.optJSONArray("images") != null && item.optJSONArray("images").length() > 0
-                || item.optJSONObject("article_info") != null) return null;
+        if (item.optJSONObject("article_info") != null) return null;
+        JSONArray images = MediaParser.albumImages(item);
+        boolean photo = images != null || item.optInt("aweme_type") == 68;
         JSONObject status = item.optJSONObject("status");
         if (status != null && (status.optBoolean("is_delete") || status.optInt("is_delete") == 1
                 || status.optBoolean("is_prohibited") || status.optInt("is_prohibited") == 1)) return null;
@@ -189,9 +196,14 @@ final class Favorites {
                 }
             }
         }
+        if (images != null) {
+            var first = images.optJSONObject(0);
+            var urls = first == null ? null : first.optJSONArray("url_list");
+            if (urls != null && !urls.optString(0,"").isBlank()) cover = urls.optString(0);
+        }
         String title = name(item, "desc");
-        return new Video(ShareLink.ofId(aid), title.isEmpty() ? "抖音视频 " + aid : title,
-                name(item.optJSONObject("author"), "nickname"), cover);
+        return new Video(douyinLink(aid,photo), title.isEmpty() ? (photo ? "抖音图文" : "抖音视频 " + aid) : title,
+                name(item.optJSONObject("author"), "nickname"), cover,photo);
     }
 
     FavoriteStore.Snapshot synchronize(String wanted,java.util.function.Consumer<FavoriteStore.Snapshot> first)

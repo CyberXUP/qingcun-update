@@ -134,51 +134,54 @@ final class Ui {
 
     private static void styleAction(Button b, boolean primary) {
         Context c = b.getContext();
-        b.setAllCaps(false);
-        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        b.setTextSize(13);
-        b.setMinWidth(0);
-        b.setMinHeight(0);
-        b.setMinimumWidth(dp(c, 44));
-        b.setMinimumHeight(dp(c, 44));
+        pill(b,primary ? Tone.PRIMARY : Tone.NEUTRAL,44);
+        b.setTextSize(14);
         int pad = dp(c, c instanceof OverlayService ? 9 : 14);
-        int color = accent(c);
-        b.setTextColor(primary ? onAccent(color) : ink(c));
-        b.setShadowLayer(0,0,0,0);
-        actionBackground(b, primary, primary ? color : cardColor(c));
-        b.setPadding(pad, dp(c, 5), pad, dp(c, 5));
-        UiMotion.press(b, .97f);
+        b.setPadding(pad, dp(c,4), pad, dp(c,4));
     }
 
     static void transparentAction(Button b) {
-        actionBackground(b, false, Color.TRANSPARENT);
-    }
-
-    private static void actionBackground(Button b, boolean primary, int color) {
-        actionBackground(b, primary, color, dp(b.getContext(), 5));
-    }
-
-    private static void actionBackground(Button b, boolean primary, int color, int inset) {
         Context c = b.getContext();
-        var fill = primary ? shape(color, ACTION_RADIUS, c) : outline(color, line(c), ACTION_RADIUS, c);
-        // Inset just the surface. Keep the entire row available for touch and keyboard focus.
-        var surface = new android.graphics.drawable.InsetDrawable(fill, 0, inset, 0, inset);
-        var mask = color == Color.TRANSPARENT ? new android.graphics.drawable.InsetDrawable(
-                shape(Color.WHITE,ACTION_RADIUS,c),0,inset,0,inset) : null;
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(primary ? 0x33ffffff : 0x17000000), surface, mask));
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x17000000),
+                outline(Color.TRANSPARENT,line(c),ACTION_RADIUS,c),shape(Color.WHITE,ACTION_RADIUS,c)));
+    }
+
+    enum Tone { PRIMARY, NEUTRAL, DESTRUCTIVE }
+
+    // The background fills the same bounds for every action. Space belongs between buttons.
+    static void pill(Button b, Tone tone, int height) {
+        Context c = b.getContext();
+        b.setAllCaps(false);
+        b.setMinWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumWidth(dp(c,44));
+        UiMotion.press(b,.97f);
+        int fill = switch (tone) {
+            case PRIMARY -> accent(c);
+            case DESTRUCTIVE -> 0xffba2624;
+            case NEUTRAL -> dark(c) ? 0xff333335 : 0xfff3f3f3;
+        };
+        int ripple = Color.luminance(fill) > .5 ? 0x18000000 : 0x30ffffff;
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(ripple),shape(fill,ACTION_RADIUS,c),null));
+        b.setTextColor(tone == Tone.NEUTRAL ? ink(c) : onAccent(fill));
+        b.setMinimumHeight(dp(c,height));
+        b.setTextSize(16);
+        b.setTypeface(Typeface.create("sans-serif",Typeface.NORMAL));
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(c,12),dp(c,4),dp(c,12),dp(c,4));
+    }
+
+    static Button pill(Context c,String label,Tone tone,int height,Runnable run) {
+        var b = new Button(c);
+        b.setText(label);
+        pill(b,tone,height);
+        b.setOnClickListener(v -> run.run());
+        b.setLayoutParams(new LinearLayout.LayoutParams(-1,-2));
+        return b;
     }
 
     static Button pageButton(Context c, String label, boolean primary, Runnable run) {
-        var b = action(c, label, primary, run);
-        // A 40dp pill inside a 48dp touch target, with room for larger system fonts.
-        actionBackground(b, primary, primary ? accent(c) : cardColor(c), dp(c, 4));
-        b.setMinimumHeight(dp(c, 48));
-        b.setTextSize(15);
-        b.setPadding(dp(c,16),dp(c,10),dp(c,16),dp(c,10));
-        var layout = new LinearLayout.LayoutParams(-1, -2);
-        layout.topMargin = dp(c, 2);
-        b.setLayoutParams(layout);
-        return b;
+        return pill(c,label,primary ? Tone.PRIMARY : Tone.NEUTRAL,52,run);
     }
 
     static android.widget.ImageButton iconAction(Context c, int icon, String description, Runnable run) {
@@ -240,32 +243,11 @@ final class Ui {
     }
 
     static Button button(Context c, String label, boolean primary, Runnable run) {
-        var b = action(c, label, primary, run);
+        var b = pill(c,label,primary ? Tone.PRIMARY : Tone.NEUTRAL,44,run);
         var p = new LinearLayout.LayoutParams(-1, -2);
-        p.topMargin = dp(c, 6);
+        p.topMargin = dp(c,12);
         b.setLayoutParams(p);
         return b;
-    }
-
-    static void showDialog(android.app.AlertDialog dialog) {
-        if (dialog.getWindow() != null)
-            dialog.getWindow().setWindowAnimations(android.R.style.Animation_Dialog);
-        dialog.show();
-        Context c = dialog.getContext();
-        if (dialog.getWindow() != null)
-            dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.InsetDrawable(
-                    shape(cardColor(c), CARD_RADIUS, c), dp(c, 12)));
-        for (int id : new int[]{-1, -2, -3}) {
-            var b = dialog.getButton(id);
-            if (b == null || b.getVisibility() != View.VISIBLE) continue;
-            styleAction(b, id == android.content.DialogInterface.BUTTON_POSITIVE);
-            b.setPadding(dp(c, 9), dp(c, 5), dp(c, 9), dp(c, 5));
-            if (b.getLayoutParams() instanceof android.view.ViewGroup.MarginLayoutParams p) {
-                p.setMarginStart(dp(c, 4));
-                p.height = -2;
-                b.setLayoutParams(p);
-            }
-        }
     }
 
     static android.widget.Switch toggle(Context c) {
@@ -304,9 +286,26 @@ final class Ui {
     }
 
     static void insets(Activity activity, View root) {
+        insets(activity,root,12,720);
+    }
+
+    static boolean wide(Context c) {
+        return c.getResources().getConfiguration().screenWidthDp >= 540;
+    }
+
+    static boolean shortWindow(Context c) {
+        return c.getResources().getConfiguration().screenHeightDp < 480;
+    }
+
+    static void insets(Activity activity, View root, int bottomGapDp, int maxContentDp) {
         root.setOnApplyWindowInsetsListener((v,w) -> {
             var bars=w.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout() | android.view.WindowInsets.Type.ime());
-            v.setPadding(bars.left+dp(activity,18), bars.top+dp(activity,14), bars.right+dp(activity,18),bars.bottom+dp(activity,12));
+            int width = activity.getWindowManager().getCurrentWindowMetrics().getBounds().width();
+            int side = dp(activity,18);
+            if (maxContentDp > 0) side = Math.max(side,(width-bars.left-bars.right-dp(activity,maxContentDp))/2);
+            boolean compact = shortWindow(activity);
+            v.setPadding(bars.left+side, bars.top+dp(activity,compact ? 6 : 14),
+                    bars.right+side,bars.bottom+dp(activity,compact ? Math.min(6,bottomGapDp) : bottomGapDp));
             return w;
         });
     }

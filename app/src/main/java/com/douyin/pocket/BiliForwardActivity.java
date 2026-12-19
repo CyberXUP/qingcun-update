@@ -41,8 +41,9 @@ public final class BiliForwardActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         if (Ui.dark(this)) setTheme(R.style.PocketDarkSheet);
         super.onCreate(saved);
-        body = Ui.card(this);
-        setContentView(body);
+        body = Ui.column(this);
+        setContentView(Confirmation.surface(this,body));
+        Confirmation.size(this,getWindow());
         if (getLastNonConfigurationInstance() instanceof Lookup retained) lookup = retained;
         accept(getIntent());
     }
@@ -114,12 +115,11 @@ public final class BiliForwardActivity extends Activity {
         if (UiMotion.canAnimate(body))
             android.transition.TransitionManager.beginDelayedTransition(body,new android.transition.Fade().setDuration(165));
         body.removeAllViews();
-        body.addView(Ui.heading(this, "在原版轻存中继续", 20));
-        body.addView(Ui.text(this, status, 15, retry ? Ui.warning(this) : Ui.muted(this)));
-        if (retry) body.addView(Ui.button(this, "重试", true, () -> {
+        Confirmation.heading(body,"在原版轻存中继续",status);
+        if (retry) Confirmation.add(body,"重试",Ui.Tone.PRIMARY,() -> {
             lookup = null;
             accept(getIntent());
-        }));
-        body.addView(Ui.button(this, "取消", false, this::finish));
+        });
+        Confirmation.add(body,"取消",Ui.Tone.NEUTRAL,this::finish);
     }
 }

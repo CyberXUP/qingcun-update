@@ -38,6 +38,7 @@ public final class OverlayService extends Service {
     static final String EXTRA_SHARED_URL = "shared_url";
     private PocketApp app;
     private WindowManager wm;
+    private final Runnable updateBounds = this::updateOverlayBounds;
     private Ball bubble;
     private WindowManager.LayoutParams params;
     private FocusPanel panel;
@@ -95,7 +96,9 @@ public final class OverlayService extends Service {
 
     @Override public IBinder onBind(Intent i) { return null; }
     @Override public void onCreate() {
-        super.onCreate(); app = PocketApp.of(this); wm = getSystemService(WindowManager.class); current = this;
+        super.onCreate();
+        app = PocketApp.of(this);
+        current = this;
         look = OverlayAppearance.get(this);
         OverlayAppearance.preferences(this).registerOnSharedPreferenceChangeListener(appearanceListener);
     }
@@ -165,18 +168,23 @@ public final class OverlayService extends Service {
 
     private int size() { return look.ballSize(); }
     private void show() {
-        bubble = new Ball(); bubble.setAlpha(look.ballOpacity() / 100f); bubble.setElevation(Ui.dp(this, 5));
+        // A service can keep the launch activity's portrait metrics while a different app
+        // is in landscape. Use a window context bound to the overlay's display area.
+        var display = getSystemService(android.hardware.display.DisplayManager.class)
+                .getDisplay(android.view.Display.DEFAULT_DISPLAY);
+        var overlayContext = createWindowContext(display,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null);
+        wm = overlayContext.getSystemService(WindowManager.class);
+        bubble = new Ball(overlayContext); bubble.setAlpha(look.ballOpacity() / 100f); bubble.setElevation(Ui.dp(this, 5));
         bubble.setContentDescription("悬浮球：读取分享链接并下载，拖动移动，点按展开面板");
         params = new WindowManager.LayoutParams(ballWidth(), ballHeight(), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT);
-        params.gravity = Gravity.TOP | Gravity.LEFT;
-        var prefs = getSharedPreferences("pocket", MODE_PRIVATE);
-        params.x = prefs.getInt("bubble_x", wm.getCurrentWindowMetrics().getBounds().width() - Ui.dp(this, 66));
-        // Persist the ball's top, independent of the larger transparent window.
-        params.y = prefs.getInt("bubble_y", Ui.dp(this, 240)) - ballPaddingY();
-        clamp();
-        dockRight = prefs.getBoolean("bubble_right", params.x + params.width / 2 >= wm.getCurrentWindowMetrics().getBounds().width() / 2);
+        params.setFitInsetsTypes(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+        var prefs = app.prefs();
+        int width = ballBounds().width();
+        dockRight = prefs.getBoolean("bubble_right",
+                prefs.getInt("bubble_x",width) + params.width / 2 >= width / 2);
         snapBall();
+        restoreHeight();
         bubble.setOnClickListener(v -> {
             touchBall();
             if (tucked) setTucked(false);
@@ -211,10 +219,25 @@ public final class OverlayService extends Service {
         if (bubble != null) { resizeBall(); drawDockFrame(dockProgress); }
         if (panel != null && !closingPanel) { buildPanel(); layoutPanel(); refresh(); }
     }
+    private Rect ballBounds() {
+        var metrics = wm.getCurrentWindowMetrics();
+        var bounds = new Rect(metrics.getBounds());
+        bounds.inset(metrics.getWindowInsets().getInsets(params.getFitInsetsTypes()));
+        return bounds;
+    }
+
+    private void restoreHeight() {
+        // Do not persist a temporary landscape clamp over the user's portrait position.
+        params.y = app.prefs().getInt("bubble_y",Ui.dp(this,240)) - ballPaddingY();
+        clamp();
+    }
+
     private void clamp() {
-        var r = wm.getCurrentWindowMetrics().getBounds();
-        params.x = Math.max(0, Math.min(params.x, r.width() - params.width));
-        params.y = Math.max(Ui.dp(this, 28), Math.min(params.y, r.height() - params.height - Ui.dp(this, 28)));
+        var r = ballBounds();
+        params.x = Math.max(0,Math.min(params.x,r.width()-params.width));
+        int available = Math.max(0,r.height()-params.height);
+        int margin = Math.min(available/2,Ui.dp(this,28));
+        params.y = Math.max(margin,Math.min(params.y,available-margin));
     }
 
     private void touchBall() {
@@ -222,11 +245,22 @@ public final class OverlayService extends Service {
         if (!touchingBall) app.main.postDelayed(tuckBall, BALL_IDLE_MS);
     }
 
-    private int edgeX() {
-        return dockRight ? wm.getCurrentWindowMetrics().getBounds().width() - params.width : 0;
+    @android.annotation.SuppressLint("RtlHardcoded") // Dock to the physical edge chosen by the drag.
+    private void snapBall() {
+        // A zero offset stays docked even before the app receives the new display bounds.
+        params.gravity = Gravity.TOP | (dockRight ? Gravity.RIGHT : Gravity.LEFT);
+        params.x = 0;
     }
 
-    private void snapBall() { params.x = edgeX(); }
+    private float ballCenterX() {
+        var bounds = ballBounds();
+        int left = dockRight ? bounds.right - params.width - params.x : bounds.left + params.x;
+        return left + bubble.centerX();
+    }
+
+    private float ballCenterY() {
+        return ballBounds().top + params.y + params.height*.5f;
+    }
 
     private void cancelSnap() {
         if (snapAnimation != null) snapAnimation.cancel();
@@ -235,13 +269,12 @@ public final class OverlayService extends Service {
 
     private void settleBall() {
         cancelSnap();
-        int target = edgeX();
-        if (params.x == target || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
-            params.x = target;
+        if (params.x == 0 || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            params.x = 0;
             wm.updateViewLayout(bubble,params);
             return;
         }
-        snapAnimation = android.animation.ValueAnimator.ofInt(params.x,target);
+        snapAnimation = android.animation.ValueAnimator.ofInt(params.x,0);
         snapAnimation.setDuration(245);
         snapAnimation.setInterpolator(new android.view.animation.PathInterpolator(.2f,.8f,.2f,1f));
         snapAnimation.addUpdateListener(a -> {
@@ -387,8 +420,8 @@ public final class OverlayService extends Service {
                 opened.setAlpha(0f);
                 opened.post(() -> {
                     if (opened != panel || closingPanel) return;
-                    float x = params.x+bubble.centerX()-panelParams.x;
-                    float y = params.y+params.height*.5f-panelParams.y;
+                    float x = ballCenterX()-panelParams.x;
+                    float y = ballCenterY()-panelParams.y;
                     opened.setPivotX(Math.max(0,Math.min(opened.getWidth(),x)));
                     opened.setPivotY(Math.max(0,Math.min(opened.getHeight(),y)));
                     opened.setScaleX(.76f);
@@ -572,13 +605,24 @@ public final class OverlayService extends Service {
 
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
-        cancelSnap();
         restyle();
-        if (bubble != null && !touchingBall) {
-            snapBall();
-            clamp();
-            wm.updateViewLayout(bubble,params);
-        }
+        scheduleBoundsUpdate();
+    }
+
+    private void updateOverlayBounds() {
+        if (bubble == null || !bubble.isAttachedToWindow()) return;
+        cancelSnap();
+        bubble.cancelDrag();
+        snapBall();
+        restoreHeight();
+        wm.updateViewLayout(bubble,params);
+        if (panel != null && !closingPanel) layoutPanel();
+    }
+
+    private void scheduleBoundsUpdate() {
+        if (bubble == null) return;
+        app.main.removeCallbacks(updateBounds);
+        app.main.post(updateBounds);
     }
 
     public void closePanel() { dismiss(); }
@@ -637,8 +681,8 @@ public final class OverlayService extends Service {
         cancelPanelAnimation();
         // Preserve the current transform even if closing interrupts the entrance.
         float sx = closing.getScaleX(), sy = closing.getScaleY(), alpha = closing.getAlpha();
-        float dx = params.x+bubble.centerX()-panelParams.x;
-        float dy = params.y+params.height*.5f-panelParams.y;
+        float dx = ballCenterX()-panelParams.x;
+        float dy = ballCenterY()-panelParams.y;
         float pivotX = Math.max(0,Math.min(closing.getWidth(),dx));
         float pivotY = Math.max(0,Math.min(closing.getHeight(),dy));
         float tx = closing.getTranslationX()+(closing.getPivotX()-pivotX)*(1f-sx);
@@ -879,9 +923,12 @@ public final class OverlayService extends Service {
     }
 
     private Button action(String label, boolean primary, Runnable run) {
-        var button = Ui.action(new UiMotion.PanelAction(this),label,primary,run);
+        var button = new UiMotion.PanelAction(this);
+        button.setText(label);
+        Ui.pill(button,primary ? Ui.Tone.PRIMARY : Ui.Tone.NEUTRAL,44);
+        button.setOnClickListener(v -> run.run());
         var layout = new LinearLayout.LayoutParams(-1,-2);
-        layout.topMargin = Ui.dp(this,6);
+        layout.topMargin = Ui.dp(this,12);
         button.setLayoutParams(layout);
         button.setTransitionName("action:"+label);
         return button;
@@ -1226,8 +1273,8 @@ public final class OverlayService extends Service {
     private final class Ball extends View {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG); float x, y; int px, py; boolean moved;
         private final android.view.GestureDetector taps;
-        Ball() {
-            super(OverlayService.this);
+        Ball(android.content.Context overlayContext) {
+            super(overlayContext);
             setClickable(true);
             taps = new android.view.GestureDetector(getContext(), new android.view.GestureDetector.SimpleOnGestureListener() {
                 @Override public boolean onDown(MotionEvent event) { return true; }
@@ -1245,6 +1292,22 @@ public final class OverlayService extends Service {
                 }
             });
         }
+        @Override protected void onConfigurationChanged(Configuration config) {
+            super.onConfigurationChanged(config);
+            scheduleBoundsUpdate();
+        }
+
+        void cancelDrag() {
+            if (!touchingBall) return;
+            long now = android.os.SystemClock.uptimeMillis();
+            MotionEvent cancel = MotionEvent.obtain(now,now,MotionEvent.ACTION_CANCEL,0,0,0);
+            taps.onTouchEvent(cancel);
+            cancel.recycle();
+            moved = false;
+            touchingBall = false;
+            touchBall();
+        }
+
         private float centerX() {
             float distance = getWidth()*.5f;
             distance += (Ui.dp(getContext(),3)-distance)*dockProgress;
@@ -1298,6 +1361,7 @@ public final class OverlayService extends Service {
         @Override public boolean onTouchEvent(MotionEvent e) {
             if (closingPanel) return true;
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN) stopRipple();
+            else if (!touchingBall) return true;
             taps.onTouchEvent(e);
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN -> { cancelSnap(); touchingBall = true; touchBall(); x = e.getRawX(); y = e.getRawY(); px = params.x; py = params.y; moved = false; return true; }
@@ -1306,7 +1370,7 @@ public final class OverlayService extends Service {
                     if (Math.hypot(dx, dy) > ViewConfiguration.get(getContext()).getScaledTouchSlop()) moved = true;
                     if (moved && !tucked) {
                         // Move the window by the finger's delta without forcing the morph to finish.
-                        params.x = px+(int)dx;
+                        params.x = px + Math.round(dockRight ? -dx : dx);
                         params.y = py+(int)dy;
                         clamp();
                         wm.updateViewLayout(this,params);
@@ -1316,13 +1380,20 @@ public final class OverlayService extends Service {
                 case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     touchingBall = false;
                     touchBall();
-                    if (moved && !tucked) {
-                        int w = wm.getCurrentWindowMetrics().getBounds().width();
-                        dockRight = params.x + params.width / 2 > w / 2;
-                        getSharedPreferences("pocket", MODE_PRIVATE).edit().putBoolean("bubble_right", dockRight)
-                                .putInt("bubble_y", params.y + ballPaddingY()).apply();
+                    if (moved && !tucked && e.getActionMasked() == MotionEvent.ACTION_UP) {
+                        // x is the inward distance from the current edge. Mirror that
+                        // distance when crossing the midpoint to keep the same first frame.
+                        int travel = Math.max(0,ballBounds().width()-params.width);
+                        if (params.x > travel/2) {
+                            int remaining = Math.max(0,travel-params.x);
+                            dockRight = !dockRight;
+                            snapBall();
+                            params.x = remaining;
+                        }
+                        app.prefs().edit().putBoolean("bubble_right",dockRight)
+                                .putInt("bubble_y",params.y+ballPaddingY()).apply();
                     }
-                    if (params.x != edgeX()) settleBall();
+                    settleBall();
                     return true;
                 }
             }
@@ -1333,6 +1404,7 @@ public final class OverlayService extends Service {
     @Override public void onDestroy() {
         stopRipple();
         app.main.removeCallbacks(tuckBall);
+        app.main.removeCallbacks(updateBounds);
         OverlayAppearance.preferences(this).unregisterOnSharedPreferenceChangeListener(appearanceListener);
         cancelSnap();
         cancelDockAnimation();

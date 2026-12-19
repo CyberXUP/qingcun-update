@@ -57,26 +57,26 @@ final class SavedLibrary extends UiMotion.PageDialog {
         root.setFocusableInTouchMode(true);
         root.setClipToPadding(false);
         root.setClipChildren(false);
-        Ui.insets(host, root);
+        Ui.insets(host,root,0,1280);
         header = Ui.row(host);
         actions = new LibraryMenu(host,this,header);
         header.setClipChildren(false);
         root.addView(header,-1,dp(48));
         tabs = Ui.row(host);
-        root.addView(tabs,-1,dp(78));
         var area = new FrameLayout(host);
+        var controls = new LibraryControls(root,tabs,area,78);
         // Keep partially scrolled rows inside the viewport, below the fixed tabs.
         area.setClipChildren(true);
         // Tile transitions draw into their scene root's overlay. Keep it below the search bar.
         var content = new FrameLayout(host);
         area.addView(content,-1,-1);
         grid = new LibraryGrid(host,new HistorySelection());
-        grid.setNumColumns(mosaic ? 2 : 1);
+        grid.mosaic(mosaic);
         grid.setHorizontalSpacing(dp(16));
         grid.setVerticalSpacing(dp(16));
         grid.setClipToPadding(false);
         grid.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        grid.setPadding(0,0,0,dp(92));
+        grid.setPadding(0,0,0,dp(Ui.wide(host) ? 16 : 104));
         grid.setVerticalScrollBarEnabled(false);
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         grid.setSelector(android.R.color.transparent);
@@ -120,9 +120,7 @@ final class SavedLibrary extends UiMotion.PageDialog {
             }
             public void afterTextChanged(Editable s) {}
         });
-        var searchLayout = new FrameLayout.LayoutParams(-1,dp(48),Gravity.BOTTOM);
-        searchLayout.setMargins(dp(14),0,dp(14),dp(16));
-        area.addView(box,searchLayout);
+        controls.add(box,14);
         footer = Ui.row(host);
         footer.setVisibility(View.GONE);
         footer.setClipChildren(false);
@@ -167,9 +165,7 @@ final class SavedLibrary extends UiMotion.PageDialog {
                 shareButton.setCompoundDrawablePadding(compact ? 0 : dp(10));
             }
         });
-        var actions = new FrameLayout.LayoutParams(-1,dp(48),Gravity.BOTTOM);
-        actions.setMargins(dp(12),0,dp(12),dp(16));
-        area.addView(footer,actions);
+        controls.add(footer,12);
         setContentView(root);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -224,6 +220,25 @@ final class SavedLibrary extends UiMotion.PageDialog {
     }
 
     private int dp(int n) { return Ui.dp(host,n); }
+
+    record State(boolean pictures, String platform, boolean newest, String query,
+                 boolean selecting, List<Uri> selected, int first) {}
+    private int restorePosition;
+
+    State state() {
+        return new State(pictures,platform,newest,search.getText().toString(),selecting,
+                List.copyOf(selected),grid.getFirstVisiblePosition());
+    }
+
+    void restore(State state) {
+        pictures = state.pictures();
+        platform = state.platform();
+        newest = state.newest();
+        search.setText(state.query());
+        selecting = state.selecting();
+        selected.addAll(state.selected());
+        restorePosition = state.first();
+    }
 
     @Override public void show() {
         super.show();
@@ -325,7 +340,8 @@ final class SavedLibrary extends UiMotion.PageDialog {
         }
         drawBars();
         tiles.notifyDataSetChanged();
-        grid.setSelection(0);
+        grid.setSelection(Math.max(0,Math.min(restorePosition,visible.size()-1)));
+        restorePosition = 0;
     }
 
     private void select(boolean enabled) {
@@ -419,8 +435,7 @@ final class SavedLibrary extends UiMotion.PageDialog {
             tab.setPadding(dp(18),0,dp(18),0);
             tabs.addView(tab,new LinearLayout.LayoutParams(-2,dp(44)));
         }
-        int columns = mosaic ? 2 : 1;
-        if (grid.getNumColumns() != columns) grid.setNumColumns(columns);
+        grid.mosaic(mosaic);
         updateActions();
     }
 
@@ -534,18 +549,13 @@ final class SavedLibrary extends UiMotion.PageDialog {
     }
 
     private void confirm(Set<Uri> files) {
-        var dialog = new Dialog(host,Ui.dark(host) ? R.style.PocketDarkSheet : R.style.SheetTheme);
-        dialog.getWindow().setWindowAnimations(android.R.style.Animation_Dialog);
+        if (files.isEmpty() || confirmation != null) return;
+        String subject = files.size() == 1 ? "这条记录" : "这 " + files.size() + " 条记录";
+        var dialog = new Confirmation(host,"从最近保存中移除",
+                subject + "移除后无法恢复。手机里的原文件会保留。");
         confirmation = dialog;
-        var box = Ui.column(host);
-        box.setPadding(dp(22),dp(24),dp(22),dp(14));
-        box.setBackground(Ui.shape(Ui.cardColor(host),28,host));
-        box.addView(Ui.heading(host,"移除 "+files.size()+" 项记录？",20));
-        Ui.gap(box,10);
-        box.addView(Ui.text(host,"移除后无法恢复记录，手机里的原文件会保留。",14,Ui.muted(host)));
-        Ui.gap(box,16);
-        var delete = Ui.button(host,"移除",true,() -> {
-            dialog.dismiss();
+        dialog.setOnDismissListener(d -> { if (confirmation == dialog) confirmation = null; });
+        dialog.action("移除",Ui.Tone.DESTRUCTIVE,() -> {
             if (!purge(files)) {
                 Toast.makeText(host,"移除失败，请重试",Toast.LENGTH_SHORT).show();
                 return;
@@ -556,11 +566,7 @@ final class SavedLibrary extends UiMotion.PageDialog {
             filter();
             refresh();
         });
-        delete.setBackground(Ui.shape(0xffbf2929,24,host));
-        delete.setTextColor(0xffffffff);
-        box.addView(delete);
-        box.addView(Ui.button(host,"取消",false,dialog::dismiss));
-        dialog.setContentView(box);
+        dialog.cancelButton();
         dialog.show();
     }
 

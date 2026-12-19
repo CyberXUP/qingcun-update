@@ -9,7 +9,7 @@ import java.util.List;
 final class BatchDownloads {
     static final int LIMIT = 50;
     enum State { WAITING, RESOLVING, CHOOSE, TRANSFER, DONE, FAILED }
-    enum Mode { BATCH, FLOATING, MANUAL }
+    enum Mode { BATCH, FLOATING, MANUAL, FAVORITE }
 
     static final class Row {
         long displayOrder;
@@ -70,7 +70,7 @@ final class BatchDownloads {
         // Replace only previous attempts for these works. Saved files and history are separate.
         rows.removeIf(row -> finished(row) && (fresh.containsKey(app.resolvedKey(row.input))
                 || row.media != null && fresh.containsKey(row.media.key())));
-        for (var input : fresh.values()) rows.add(new Row(input,Mode.BATCH,true));
+        for (var input : fresh.values()) rows.add(new Row(input,Mode.FAVORITE,true));
         activate();
         return fresh.size();
     }
@@ -275,6 +275,11 @@ final class BatchDownloads {
         next();
     }
 
+    static boolean needsAlbumPicker(Mode mode,int count) {
+        // Selecting a favorite downloads its whole album, including live photos.
+        return count > 1 && mode != Mode.FAVORITE;
+    }
+
     private void resolved(Row row, MediaInfo media, String message) {
         if (media != null) app.recordSource(row.input,media.key());
         if (media != null && finishIfAlreadyHandled(row, media.key())) return;
@@ -287,7 +292,8 @@ final class BatchDownloads {
         } else if (row.restore != null && !media.qualityLimited() && !media.needsBiliLogin()
                 && (!media.isAlbum() || row.restore.selection(media) != null)) {
             save(row,app.closestVariant(media),row.restore.selection(media));
-        } else if (row.mode == Mode.MANUAL || media.images().size() > 1 || media.qualityLimited() || media.needsBiliLogin()
+        } else if (row.mode == Mode.MANUAL || needsAlbumPicker(row.mode,media.images().size())
+                || media.qualityLimited() || media.needsBiliLogin()
                 || row.mode == Mode.FLOATING && (!app.autoDownload() || app.autoVariant(media) < 0)) {
             row.state = State.CHOOSE;
             row.message = media.isAlbum() ? "请选择要保存的项目" : "请选择画质";
@@ -388,7 +394,9 @@ final class BatchDownloads {
         row.file = file;
         row.state = file == null ? State.FAILED : State.DONE;
         row.message = message;
-        if (file != null && row.media.images().size() <= 1) rememberAlias(row);
+        if (file != null && (row.media.images().size() <= 1
+                || row.mode == Mode.FAVORITE
+                && (task.selection == null || task.selection.length == row.media.images().size()))) rememberAlias(row);
     }
 
     private void rememberAlias(Row row) {

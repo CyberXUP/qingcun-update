@@ -1,7 +1,7 @@
 package com.douyin.pocket;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 
 final class DouyinLoginPrompt {
     static final String ACKNOWLEDGED = "douyin_parse_login_acknowledged";
@@ -22,18 +22,15 @@ final class DouyinLoginPrompt {
         app.prefs().edit().putBoolean(ACKNOWLEDGED, true).apply();
     }
 
-    static AlertDialog show(Activity activity, ShareLink link, boolean automatic, Runnable proceed) {
-        var prompt = new AlertDialog.Builder(activity)
-                .setTitle(TITLE)
-                .setMessage(MESSAGE)
-                .setPositiveButton(LOGIN, (dialog, button) ->
-                        activity.startActivity(LoginActivity.forFirstDouyinParse(activity, link.url(), automatic, false)))
-                .setNegativeButton(CONTINUE, (dialog, button) -> {
-                    acknowledge(PocketApp.of(activity));
-                    proceed.run();
-                })
-                .create();
-        Ui.showDialog(prompt);
+    static Dialog show(Activity activity, ShareLink link, boolean automatic, Runnable proceed) {
+        var prompt = new Confirmation(activity,TITLE,MESSAGE);
+        prompt.action(LOGIN,Ui.Tone.PRIMARY,() ->
+                activity.startActivity(LoginActivity.forFirstDouyinParse(activity, link.url(), automatic, false)));
+        prompt.action(CONTINUE,Ui.Tone.NEUTRAL,() -> {
+            acknowledge(PocketApp.of(activity));
+            proceed.run();
+        });
+        prompt.show();
         return prompt;
     }
 }

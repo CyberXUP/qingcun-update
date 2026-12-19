@@ -31,18 +31,8 @@ public final class MainActivity extends Activity {
     static final String EXTRA_OPEN_MAIN_FROM_OVERLAY = "open_main_from_overlay";
     private static final String INTRODUCED = "introduced";
     static final String TUTORIAL_REVISION_KEY = "tutorial_revision";
-    static final int TUTORIAL_REVISION = 3;
-    private static final String[] GUIDE_TITLES = {
-            "打开分享菜单", "复制链接", "轻点悬浮球", "添加快捷开关", "准备好了"};
-    private static final String[] GUIDE_DETAILS = {
-            "在抖音作品页，点右侧的分享按钮。",
-            "点「复制链接」。也可以从「更多」直接分享给轻存。",
-            "复制后点悬浮球开始解析，也可以在下载页粘贴链接。",
-            "下拉通知栏，展开快捷开关并点编辑，把「轻存」加入常用开关。",
-            "登录常用平台，减少解析时遇到的限制。也可以稍后在设置里登录。"};
-    private static final int[] GUIDE_IMAGES = {
-            R.drawable.guide_share, R.drawable.guide_copy, R.drawable.guide_ball, R.drawable.guide_tile, R.drawable.guide_login};
-
+    // Shared by 3.1.2 and later releases. Only a new guide needs a new revision.
+    static final int TUTORIAL_REVISION = 4;
     private PocketApp app;
     private FrameLayout stage;
     private View mainContent;
@@ -64,6 +54,8 @@ public final class MainActivity extends Activity {
     private View qualityControls;
     private EditText input;
     private android.app.Dialog homeDialog;
+    private Detail detail;
+    private enum Detail { APPEARANCE, ACCOUNTS, GESTURES }
     private boolean onSettings, onboarding;
     private AppUpdates updates;
 
@@ -74,7 +66,7 @@ public final class MainActivity extends Activity {
     private int tutorialStep;
     private boolean tutorialOverlay = true, tutorialLaunch = true;
     private boolean permissionAfterTutorial;
-    private View onboardingView;
+    private GuidePager onboardingView;
     private final android.window.OnBackInvokedCallback tutorialBack = this::onTutorialBack;
     /** Identity of what the result area currently shows, so pickers keep the user's selection across refreshes. */
     private String shownKey = "";
@@ -85,11 +77,11 @@ public final class MainActivity extends Activity {
     private View restoreSavePath;
     private boolean hideResult;
     private ShareLink pendingDouyinPrompt;
-    private android.app.AlertDialog douyinDialog;
+    private android.app.Dialog douyinDialog;
     private boolean pendingDouyinForce;
     private boolean syncing;
     private AccountSettings accounts;
-    private final java.util.Map<String, Button> tutorialLogins = new java.util.HashMap<>();
+    private final java.util.Map<String, TextView> tutorialLogins = new java.util.HashMap<>();
     private Switch autoDownloadSwitch, highestSwitch, launchSwitch, launchModeSwitch, overlaySwitch;
     private TextView downloadModeHint;
     private static final int PICK_FOLDER = 42;
@@ -106,7 +98,7 @@ public final class MainActivity extends Activity {
         app = PocketApp.of(this); app.exiting = false;
         Ui.edgeToEdge(getWindow());
         getIntent().removeExtra(EXTRA_OPEN_MAIN_FROM_OVERLAY);
-        if (app.prefs().getBoolean(INTRODUCED, false)) {
+        if (returningUser()) {
             tutorialLaunch = app.overlayOnLaunch();
             tutorialOverlay = app.overlayRunning || tutorialLaunch && app.overlayAllowed();
         }
@@ -173,6 +165,24 @@ public final class MainActivity extends Activity {
             if (url != null) submitFromDownload(url, saved.getBoolean("pending_douyin_force"));
         }
         render();
+        if (!onboarding && saved != null && pendingDouyinPrompt == null) {
+            Object page = getLastNonConfigurationInstance();
+            if (page instanceof SavedLibrary.State recent) {
+                library = new SavedLibrary(this,app);
+                library.restore(recent);
+                library.show();
+            } else if (page instanceof FavoriteLibrary.State collection) openFavorites(collection);
+            else if (page == Detail.GESTURES) showGestureGuide();
+            else if (page instanceof Detail) settingsDetail(page == Detail.APPEARANCE);
+        }
+    }
+
+    // Keep the current page on rotation without parceling media URIs or retaining the old window.
+    @Override public Object onRetainNonConfigurationInstance() {
+        if (library != null && library.isShowing()) return library.state();
+        if (favorites != null && favorites.isShowing()) return favorites.state();
+        if (homeDialog != null && homeDialog.isShowing()) return detail;
+        return null;
     }
 
     // Only internal senders can address this activity. LauncherActivity creates a clean intent.
@@ -242,14 +252,17 @@ public final class MainActivity extends Activity {
     private void openDrawer() {
         hideKeyboard();
         if (drawer != null && drawer.getParent() != null) return;
-        drawer = new HomeDrawer(this,this::openLibrary,() -> {
-            favorites = new FavoriteLibrary(this,app);
-            favorites.setOnDismissListener(dialog -> {
-                if (favorites == dialog) favorites = null;
-            });
-            favorites.show();
-        },() -> showTab(true,true));
+        drawer = new HomeDrawer(this,this::openLibrary,() -> openFavorites(null),() -> showTab(true,true));
         drawer.open(stage);
+    }
+
+    private void openFavorites(FavoriteLibrary.State state) {
+        favorites = new FavoriteLibrary(this,app);
+        if (state != null) favorites.restore(state);
+        favorites.setOnDismissListener(dialog -> {
+            if (favorites == dialog) favorites = null;
+        });
+        favorites.show();
     }
 
     private void closeNavigation() {
@@ -344,7 +357,7 @@ public final class MainActivity extends Activity {
         downloadScroll = new ScrollView(this); downloadScroll.setFillViewport(true);
         downloadScroll.setClipToPadding(false);
         var content = Ui.column(this);
-        content.setPadding(Ui.dp(this, 4), 0, Ui.dp(this, 4), Ui.dp(this, 24));
+        content.setPadding(Ui.dp(this, 4), 0, Ui.dp(this, 4), Ui.dp(this, Ui.shortWindow(this) ? 6 : 24));
         downloadScroll.addView(content);
         page.addView(downloadScroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
@@ -361,7 +374,7 @@ public final class MainActivity extends Activity {
         input.setBackground(null); input.setTextSize(15); input.setTextColor(Ui.ink(this)); input.setHintTextColor(Ui.muted(this));
         input.setHint("粘贴分享链接");
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        input.setMinLines(1); input.setMaxLines(4);
+        input.setMinLines(1); input.setMaxLines(Ui.shortWindow(this) ? 2 : 4);
         input.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
         input.setContentDescription("分享链接输入框");
         var trash = Ui.iconAction(this, R.drawable.ic_clear_link, "清空分享链接", this::clearInput);
@@ -483,7 +496,11 @@ public final class MainActivity extends Activity {
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) showPendingDouyinPrompt();
+        // Count an upgrade introduction only when the app actually reaches the foreground.
+        // Fresh installs still finish setup before their first-launch defaults are stored.
+        if (hasFocus && onboarding && returningUser() && needsTutorial(this))
+            app.prefs().edit().putInt(TUTORIAL_REVISION_KEY,TUTORIAL_REVISION).apply();
+        if (hasFocus && !onboarding) showPendingDouyinPrompt();
         if (hasFocus && updates != null) updates.automatic();
     }
 
@@ -507,6 +524,7 @@ public final class MainActivity extends Activity {
         preferences.close();
         var dialog = new UiMotion.PageDialog(this);
         homeDialog = dialog;
+        detail = appearance ? Detail.APPEARANCE : Detail.ACCOUNTS;
         var root = Ui.column(this);
         Ui.insets(this,root);
         // Let the elevated back button draw into the top and side insets.
@@ -517,10 +535,14 @@ public final class MainActivity extends Activity {
         var page = new SettingsUi(this,list);
         var header = page.header(appearance ? "悬浮外观" : "平台登录",dialog::closePage);
         root.addView(header,-1,Ui.dp(this,44));
-        Ui.gap(root,24);
+        Ui.gap(root,Ui.shortWindow(this) ? 12 : 24);
+        // The root allows button shadows. Clip the scrolling layer independently of it.
+        var viewport = new FrameLayout(this);
         var scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(list);
-        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        viewport.addView(scroll,-1,-1);
+        root.addView(viewport,new LinearLayout.LayoutParams(-1,0,1));
         if (appearance) AppearanceSettings.add(this,page);
         else {
             accounts = new AccountSettings(this,app,page,header);
@@ -549,11 +571,11 @@ public final class MainActivity extends Activity {
             recreate();
         });
         var overlay = preferences.group("悬浮球");
-        overlaySwitch = toggle(overlay, "悬浮球", null, app.overlayRunning, on -> {
+        overlaySwitch = toggle(overlay, "悬浮球", app.overlayRunning, on -> {
             if (on) enableOverlay();
             else disableOverlay();
         });
-        launchSwitch = toggle(overlay, "应用启动时自动开启悬浮球", null, app.overlayOnLaunch(),
+        launchSwitch = toggle(overlay, "应用启动时自动开启悬浮球", app.overlayOnLaunch(),
                 on -> {
                     app.prefs().edit().putBoolean(PocketApp.OVERLAY_ON_LAUNCH, on).apply();
                     app.changed();
@@ -565,7 +587,7 @@ public final class MainActivity extends Activity {
                         }
                     }
                 });
-        launchModeSwitch = toggle(overlay, "以悬浮窗模式启动", null, app.overlayLaunchMode(),
+        launchModeSwitch = toggle(overlay, "以悬浮窗模式启动", app.overlayLaunchMode(),
                 on -> {
                     app.prefs().edit().putBoolean(PocketApp.OVERLAY_LAUNCH_MODE, on).apply();
                     app.changed();
@@ -573,8 +595,8 @@ public final class MainActivity extends Activity {
         preferences.link(overlay, "快捷手势", this::showGestureGuide);
         preferences.note("无操作三分钟后自动贴边隐藏。");
         var save = preferences.group("下载");
-        autoDownloadSwitch = toggle(save, "点击悬浮球自动下载", null, app.autoDownload(), app::setAutoDownload);
-        highestSwitch = toggle(save, "自动下载最高画质", null, app.autoHighest(),
+        autoDownloadSwitch = toggle(save, "点击悬浮球自动下载", app.autoDownload(), app::setAutoDownload);
+        highestSwitch = toggle(save, "自动下载最高画质", app.autoHighest(),
                 on -> { app.prefs().edit().putBoolean(PocketApp.AUTO_HIGHEST, on).apply(); render(); });
         int[] steps = PocketApp.RESOLUTIONS;
         String[] labels = java.util.Arrays.stream(steps).mapToObj(PocketApp::resolutionName).toArray(String[]::new);
@@ -601,7 +623,7 @@ public final class MainActivity extends Activity {
         if (UpdateFeed.APP.equals(getPackageName())) {
             updates = new AppUpdates(this);
             var updateCard = preferences.group("应用更新");
-            toggle(updateCard, "自动检查更新", null, updates.enabled(), updates::setEnabled);
+            toggle(updateCard, "自动检查更新", updates.enabled(), updates::setEnabled);
             var check = preferences.row(updateCard, "检查更新");
             check.setPaddingRelative(Ui.dp(this,20),0,Ui.dp(this,12),0);
             var refresh = Ui.iconAction(this,R.drawable.ic_refresh,"检查更新",v -> check.performClick());
@@ -640,14 +662,6 @@ public final class MainActivity extends Activity {
         source.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
     }
 
-    private void addChoice(LinearLayout row, Button chip) {
-        chip.setTextSize(14);
-        chip.setPadding(Ui.dp(this, 4), Ui.dp(this,6), Ui.dp(this, 4), Ui.dp(this,6));
-        var params = new LinearLayout.LayoutParams(0, -2, 1);
-        if (row.getChildCount() > 0) params.setMarginStart(Ui.dp(this, 8));
-        row.addView(chip, params);
-    }
-
     private TextView small(String text) {
         var t = Ui.text(this, text, 12, Ui.muted(this));
         t.setPadding(0, Ui.dp(this, 6), 0, 0);
@@ -656,158 +670,81 @@ public final class MainActivity extends Activity {
 
     private interface Toggle { void set(boolean on); }
 
-    private Switch toggle(LinearLayout parent, String title, String hint, boolean value, Toggle changed) {
-        boolean setting = parent.getParent() == settings;
+    private Switch toggle(LinearLayout parent, String title, boolean value, Toggle changed) {
         var s = Ui.toggle(this);
-        if (setting) preferences.styleSwitch(s);
+        preferences.styleSwitch(s);
         s.setChecked(value);
         s.setContentDescription(title);
         s.setPadding(0, 0, 0, 0);
         s.setOnCheckedChangeListener((b, on) -> { if (!syncing) changed.set(on); });
-        var line = setting ? preferences.row(parent,title) : Ui.row(this);
-        if (setting) line.setPaddingRelative(Ui.dp(this,20), Ui.dp(this,7), Ui.dp(this,12), Ui.dp(this,7));
-        else {
-            line.setMinimumHeight(Ui.dp(this,48));
-            UiMotion.press(line,.985f);
-            line.addView(Ui.text(this,title,14,Ui.ink(this)),new LinearLayout.LayoutParams(0,-2,1));
-            parent.addView(line, new LinearLayout.LayoutParams(-1,-2));
-        }
+        var line = preferences.row(parent,title);
+        line.setPaddingRelative(Ui.dp(this,20), Ui.dp(this,7), Ui.dp(this,12), Ui.dp(this,7));
         var switchLayout = new LinearLayout.LayoutParams(-2, -2);
         switchLayout.setMarginStart(Ui.dp(this, 12));
         line.addView(s, switchLayout);
         line.setOnClickListener(v -> { if (s.isEnabled()) s.setChecked(!s.isChecked()); });
-        if (hint != null) parent.addView(small(hint));
         return s;
     }
 
     // ---------- onboarding ----------
 
+    private boolean returningUser() {
+        return app.prefs().getBoolean(INTRODUCED,false) || app.prefs().getInt(TUTORIAL_REVISION_KEY,0)>0;
+    }
+
     private void showOnboarding() {
         if (onboardingView != null) return;
         onboarding = true;
         mainContent.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        var shade = new FrameLayout(this);
-        shade.setBackgroundColor(preferences.background());
-        shade.setClickable(true);
-        Ui.insets(this, shade);
-        var page = Ui.column(this);
-        page.setPadding(Ui.dp(this, 2),0,Ui.dp(this,2),Ui.dp(this,14));
-        var panelLayout = new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER);
-        shade.addView(page, panelLayout);
-        onboardingView = shade;
-        stage.addView(shade, new FrameLayout.LayoutParams(-1, -1));
-        shade.requestApplyInsets();
+        onboardingView = new GuidePager(this, preferences, tutorialStep, returningUser() || !needsTutorial(this),
+                step -> tutorialStep = step, this::onboardingOptions, this::finishOnboarding, this::closeOnboarding);
+        stage.addView(onboardingView,new FrameLayout.LayoutParams(-1,-1));
+        onboardingView.requestApplyInsets();
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, tutorialBack);
-        onboardingStep(page, tutorialStep);
     }
 
-    private void onboardingStep(LinearLayout page, int step) {
-        boolean back = step < tutorialStep;
-        tutorialStep = step;
-        if (UiMotion.canAnimate(page)) {
-            android.transition.TransitionManager.endTransitions(page);
-            var swap = new android.transition.Slide(Gravity.RIGHT);
-            swap.setMode(back ? android.transition.Visibility.MODE_OUT : android.transition.Visibility.MODE_IN);
-            swap.addTarget(android.widget.ScrollView.class);
-            android.transition.TransitionManager.beginDelayedTransition(page,swap.setDuration(205));
+    private void onboardingOptions(LinearLayout content) {
+        Ui.gap(content,24);
+        var platforms = preferences.addGroup(content);
+        for (String platform : java.util.List.of("douyin","bili","xhs")) {
+            var row = preferences.row(platforms, LoginSessions.name(platform));
+            var logo = new ImageView(this);
+            logo.setImageResource(Ui.platformIcon(platform));
+            logo.setColorFilter(Ui.ink(this));
+            var icon = new LinearLayout.LayoutParams(Ui.dp(this,24),Ui.dp(this,24));
+            icon.setMarginEnd(Ui.dp(this,14));
+            row.addView(logo,0,icon);
+            var status = Ui.text(this,"",14,Ui.ink(this));
+            status.setSingleLine();
+            status.setGravity(Gravity.CENTER);
+            status.setMinHeight(Ui.dp(this,32));
+            status.setCompoundDrawablePadding(Ui.dp(this,5));
+            row.addView(status,new LinearLayout.LayoutParams(-2,-2));
+            row.setOnClickListener(v -> startActivity(LoginActivity.intent(this,platform,false,"")));
+            tutorialLogins.put(platform,status);
         }
-        page.removeAllViews();
-        tutorialLogins.clear();
-        boolean replay = !needsTutorial(this);
-        boolean last = step == GUIDE_TITLES.length - 1;
-        var header = Ui.row(this);
-        header.setMinimumHeight(Ui.dp(this, 48));
-        if (step > 0) header.addView(Ui.iconAction(this, R.drawable.ic_back, "上一步", () -> onboardingStep(page, step-1)));
-        else header.addView(new View(this),Ui.dp(this,44),1);
-        var dots = Ui.row(this);
-        dots.setGravity(Gravity.CENTER);
-        dots.setContentDescription("使用引导，第 " + (step+1) + " 步，共 " + GUIDE_TITLES.length + " 步");
-        dots.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        for (int i=0; i<GUIDE_TITLES.length; i++) {
-            var dot = new View(this);
-            dot.setBackground(Ui.shape(i == step ? Ui.accent(this) : Ui.line(this),4,this));
-            var params = new LinearLayout.LayoutParams(Ui.dp(this,i==step ? 20 : 6),Ui.dp(this,6));
-            params.setMarginStart(Ui.dp(this,5));
-            dots.addView(dot,params);
+        renderTutorialLogins();
+        Ui.gap(content,18);
+        var overlay = preferences.addGroup(content);
+        toggle(overlay, "开启悬浮球", tutorialOverlay, on -> tutorialOverlay = on);
+        toggle(overlay, "启动时自动开启悬浮球", tutorialLaunch, on -> tutorialLaunch = on);
+        if (!app.overlayAllowed()) {
+            var note = Ui.text(this,"开启悬浮球需要允许在其他应用上层显示。",13,Ui.muted(this));
+            note.setPadding(Ui.dp(this,16),Ui.dp(this,10),Ui.dp(this,16),0);
+            content.addView(note);
         }
-        UiMotion.enter(dots,0);
-        header.addView(dots,new LinearLayout.LayoutParams(0,-2,1));
-        if (replay) header.addView(Ui.iconAction(this,R.drawable.ic_close,"关闭使用引导",this::closeOnboarding));
-        else if (!last) {
-            var skip = Ui.text(this,"跳过",14,Ui.muted(this));
-            skip.setGravity(Gravity.CENTER);
-            UiMotion.press(skip);
-            skip.setOnClickListener(v -> onboardingStep(page, GUIDE_TITLES.length-1));
-            header.addView(skip,Ui.dp(this,44),Ui.dp(this,44));
-        } else header.addView(new View(this),Ui.dp(this,44),1);
-        page.addView(header);
-
-        var scroll = new ScrollView(this);
-        var content = Ui.column(this);
-        scroll.setFillViewport(true);
-        scroll.setBackgroundColor(preferences.background());
-        content.setGravity(Gravity.CENTER_VERTICAL);
-        content.setPadding(0,Ui.dp(this,18),0,Ui.dp(this,24));
-        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
-        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        {
-            var illustration = new ImageView(this);
-            illustration.setImageResource(GUIDE_IMAGES[step]);
-            illustration.setAdjustViewBounds(true);
-            boolean compact = getResources().getConfiguration().screenHeightDp < 700;
-            int imageHeight = last ? 126 : compact ? 196 : 252;
-            illustration.setMaxHeight(Ui.dp(this, imageHeight));
-            illustration.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            if (Ui.dark(this)) illustration.setBackground(Ui.shape(0xfff8f8f8,28,this));
-            illustration.setClipToOutline(true);
-            content.addView(illustration, new LinearLayout.LayoutParams(-1, -2));
-            Ui.gap(content,last ? 18 : 36);
-        }
-        var title = Ui.heading(this, GUIDE_TITLES[step], 26);
-        title.setGravity(Gravity.CENTER);
-        title.setAccessibilityHeading(true);
-        content.addView(title);
-        Ui.gap(content, 10);
-        var detail = Ui.text(this, GUIDE_DETAILS[step], 15, Ui.muted(this));
-        detail.setGravity(Gravity.CENTER);
-        detail.setLineSpacing(Ui.dp(this,4),1);
-        detail.setPadding(Ui.dp(this,12),0,Ui.dp(this,12),0);
-        content.addView(detail);
-        if (!page.isLaidOut()) UiMotion.enter(content,10);
-        if (last) {
-            Ui.gap(content, 14);
-            var platforms = Ui.row(this);
-            platforms.setBaselineAligned(false);
-            for (String platform : LoginSessions.PLATFORMS) {
-                var login = Ui.pageButton(this, "", false,
-                        () -> startActivity(LoginActivity.intent(this, platform, false, "")));
-                tutorialLogins.put(platform, login);
-                addChoice(platforms, login);
-            }
-            content.addView(platforms, new LinearLayout.LayoutParams(-1, -2));
-            renderTutorialLogins();
-            Ui.gap(content, 10);
-            content.addView(Ui.divider(this));
-            toggle(content, "开启悬浮球", "需要允许显示在其他应用上层", tutorialOverlay, on -> tutorialOverlay = on);
-            toggle(content, "应用启动时自动开启悬浮球", null, tutorialLaunch, on -> tutorialLaunch = on);
-        }
-
-        page.addView(Ui.pageButton(this, last ? replay ? "完成" : "开始使用" : "下一步", true, () -> {
-            if (last) finishOnboarding();
-            else onboardingStep(page, step + 1);
-        }));
     }
 
     private void onTutorialBack() {
         if (!needsTutorial(this)) closeOnboarding();
         else if (tutorialStep == 0) finish();
-        else if (onboardingView instanceof FrameLayout shade && shade.getChildAt(0) instanceof LinearLayout page)
-            onboardingStep(page, tutorialStep - 1);
+        else if (onboardingView != null) onboardingView.previous();
     }
 
     private void closeOnboarding() {
         getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(tutorialBack);
+        onboardingView.stop();
         View exiting = onboardingView;
         if (UiMotion.canAnimate(exiting)) {
             exiting.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -829,7 +766,7 @@ public final class MainActivity extends Activity {
     }
 
     private void finishOnboarding() {
-        boolean firstRun = !app.prefs().getBoolean(INTRODUCED, false);
+        boolean firstRun = !returningUser();
         app.prefs().edit().putBoolean(INTRODUCED, true)
                 .putInt(TUTORIAL_REVISION_KEY, TUTORIAL_REVISION)
                 .putBoolean(PocketApp.OVERLAY_ON_LAUNCH, (!firstRun || tutorialOverlay) && tutorialLaunch).apply();
@@ -991,11 +928,22 @@ public final class MainActivity extends Activity {
     }
 
     private void renderTutorialLogins() {
-        tutorialLogins.forEach((platform, button) -> {
+        tutorialLogins.forEach((platform, status) -> {
             boolean loggedIn = app.sessions.state(platform).loggedIn();
-            String name = LoginSessions.name(platform);
-            button.setText(loggedIn ? name + " · 已登录" : "登录" + name);
-            button.setTextColor(loggedIn ? Ui.success(this) : Ui.ink(this));
+            String label = loggedIn ? "已登录" : "登录";
+            if (label.contentEquals(status.getText())) return;
+            status.setText(label);
+            status.setTextColor(loggedIn ? Ui.muted(this) : Ui.ink(this));
+            int inset = Ui.dp(this,loggedIn ? 0 : 16);
+            status.setPaddingRelative(inset,0,inset,0);
+            status.setBackground(loggedIn ? null : Ui.shape(Ui.soft(this),Ui.ACTION_RADIUS,this));
+            var check = loggedIn ? getDrawable(R.drawable.ic_select).mutate() : null;
+            if (check != null) {
+                check.setTint(Ui.muted(this));
+                check.setBounds(0,0,Ui.dp(this,16),Ui.dp(this,16));
+            }
+            status.setCompoundDrawablesRelative(check,null,null,null);
+            ((View)status.getParent()).setContentDescription(LoginSessions.name(platform) + "，" + label);
         });
     }
 
@@ -1192,7 +1140,7 @@ public final class MainActivity extends Activity {
     private View emptyState() {
         var box = Ui.column(this);
         box.addView(Ui.text(this,"想下载什么内容？",22,Ui.ink(this)));
-        Ui.gap(box,14);
+        Ui.gap(box,Ui.shortWindow(this) ? 4 : 14);
         box.addView(shortcut(R.drawable.ic_history,"最近保存",this::openLibrary));
         box.addView(shortcut(R.drawable.ic_paste_link,"粘贴分享链接",this::pasteClipboard));
         return box;
@@ -1201,6 +1149,7 @@ public final class MainActivity extends Activity {
     private void showGestureGuide() {
         var guide = new UiMotion.PageDialog(this);
         homeDialog = guide;
+        detail = Detail.GESTURES;
         var root = Ui.column(this);
         root.setBackgroundColor(preferences.background());
         Ui.insets(this,root);

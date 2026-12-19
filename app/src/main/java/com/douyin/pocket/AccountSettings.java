@@ -26,7 +26,7 @@ final class AccountSettings {
         this.page = page;
         var group = page.group(null);
         for (String platform : List.of("douyin","bili","xhs")) rows.add(new Row(platform,group));
-        page.note("登录后可同步抖音、B站收藏夹。可用画质取决于平台和账号权限。");
+        page.note("登录后可同步抖音、B站和小红书的收藏。可用画质取决于平台和账号权限。");
         refresh = Ui.iconAction(host,R.drawable.ic_refresh,"刷新登录状态",() -> sessions.profiles(true));
         page.addHeaderButton(header,refresh,Gravity.END);
         spin = android.animation.ObjectAnimator.ofFloat(refresh,View.ROTATION,0f,360f);
@@ -71,22 +71,12 @@ final class AccountSettings {
         String name = LoginSessions.name(platform);
         String who = sessions.state(platform).profile().username();
         String target = who.isBlank() ? "当前账号" : "「" + who + "」";
-        var dialog = new Dialog(host,Ui.dark(host) ? R.style.PocketDarkSheet : R.style.SheetTheme);
-        confirm = dialog;
-        dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
-        dialog.getWindow().setDimAmount(.32f);
-        var content = Ui.column(host);
-        content.setPadding(dp(22),dp(24),dp(22),dp(16));
-        content.setBackground(Ui.shape(Ui.cardColor(host),27,host));
-        String action = switching ? "切换账号" : "退出账号";
-        content.addView(Ui.heading(host,(switching ? "切换" : "退出") + name + "账号？",19));
-        Ui.gap(content,10);
         String copy = switching ? "将先退出" + target + "，再打开" + name + "登录页。取消登录后将保持退出状态。"
                 : "仅退出轻存里的" + name + "账号" + (who.isBlank() ? "" : target) + "。其他平台和已下载的文件不受影响。";
-        content.addView(Ui.text(host,copy,15,Ui.muted(host)));
-        Ui.gap(content,18);
-        content.addView(Ui.pageButton(host,action,true,() -> {
-            dialog.dismiss();
+        var dialog = new Confirmation(host,(switching ? "切换" : "退出") + name + "账号？",copy);
+        confirm = dialog;
+        dialog.action(switching ? "切换账号" : "退出账号",
+                switching ? Ui.Tone.PRIMARY : Ui.Tone.DESTRUCTIVE,() -> {
             sessions.signOut(platform,error -> {
                 if (closed || host.isDestroyed() || host.isFinishing()) return;
                 if (!error.isEmpty()) Toast.makeText(host,error,Toast.LENGTH_LONG).show();
@@ -94,16 +84,10 @@ final class AccountSettings {
                     login(platform);
                 else Toast.makeText(host,"已退出" + name + "账号",Toast.LENGTH_SHORT).show();
             });
-        }));
-        content.addView(Ui.pageButton(host,"取消",false,dialog::dismiss));
-        var scroll = new ScrollView(host);
-        scroll.addView(content);
-        dialog.setContentView(scroll);
+        });
+        dialog.cancelButton();
         dialog.setOnDismissListener(d -> { if (confirm == dialog) confirm = null; });
         dialog.show();
-        int width = host.getWindowManager().getCurrentWindowMetrics().getBounds().width();
-        dialog.getWindow().setLayout(Math.min(dp(380),width-dp(36)),-2);
-        UiMotion.enter(content,8);
     }
 
     private final class Row {

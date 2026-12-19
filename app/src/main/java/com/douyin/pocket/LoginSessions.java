@@ -65,7 +65,7 @@ final class LoginSessions {
                 app.prefs().getString("favorites_generation_"+k,"initial")));
     }
     void forgetFavorites(String p) {
-        if (!Favorites.BILI.equals(p) && !Favorites.DOUYIN.equals(p)) return;
+        if (!Favorites.PLATFORMS.contains(p)) return;
         var old = favorites(p);
         old.retire();
         stores.remove(p);

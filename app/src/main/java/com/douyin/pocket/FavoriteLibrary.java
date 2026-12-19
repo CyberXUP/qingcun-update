@@ -23,7 +23,9 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     private final PocketApp app;
     private final SettingsUi menu;
     private final LinearLayout header, tabs, folder, searchBox, footer, message;
-    private final TextView folderTitle, status;
+    private final TextView folderTitle, statusText;
+    private final LinearLayout status;
+    private final ProgressBar loadingIcon;
     private final View arrow;
     private final EditText search;
     private final Button download;
@@ -64,23 +66,25 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         host = activity;
         this.app = app;
         transfers = new FavoriteDownloads(app,this::filesChanged);
-        platform = app.sessions.state("bili").loggedIn() && !app.sessions.state("douyin").loggedIn()
-                ? Favorites.BILI : Favorites.DOUYIN;
+        platform = Favorites.PLATFORMS.stream().filter(p -> app.sessions.state(p).loggedIn())
+                .findFirst().orElse(Favorites.DOUYIN);
         String last = app.prefs().getString("favorites_platform",platform);
-        if (Favorites.BILI.equals(last) || Favorites.DOUYIN.equals(last)) platform = last;
+        if (Favorites.PLATFORMS.contains(last)) platform = last;
         var root = Ui.column(host);
         menu = new SettingsUi(host,root);
         root.setBackgroundColor(menu.background());
         root.setFocusableInTouchMode(true);
         root.setClipChildren(false);
         root.setClipToPadding(false);
-        Ui.insets(host,root);
+        // Keep the bottom gap on the floating controls so rows can draw to the system inset.
+        Ui.insets(host,root,0,1280);
         header = Ui.row(host);
         actions = new LibraryMenu(host,this,header);
         header.setClipChildren(false);
         root.addView(header,-1,dp(48));
         tabs = Ui.row(host);
-        root.addView(tabs,-1,dp(76));
+        var area = new FrameLayout(host);
+        var controls = new LibraryControls(root,tabs,area,76);
         folder = Ui.row(host);
         folder.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
         folder.setFocusable(true);
@@ -104,23 +108,31 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
                     });
         });
         UiMotion.press(folder,.98f);
-        status = Ui.text(host,"",13,Ui.muted(host));
+        status = Ui.row(host);
         status.setGravity(Gravity.CENTER);
+        status.setBaselineAligned(false);
+        loadingIcon = new ProgressBar(host,null,android.R.attr.progressBarStyleSmall);
+        loadingIcon.setIndeterminate(true);
+        loadingIcon.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(Ui.muted(host)));
+        loadingIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        var iconSize = new LinearLayout.LayoutParams(dp(15),dp(15));
+        iconSize.setMarginEnd(dp(6));
+        status.addView(loadingIcon,iconSize);
+        statusText = Ui.text(host,"",13,Ui.muted(host));
+        status.addView(statusText,-2,-2);
         status.setPadding(0,0,0,dp(10));
         status.setVisibility(View.GONE);
         root.addView(status,-1,-2);
 
-        var area = new FrameLayout(host);
         root.addView(area,new LinearLayout.LayoutParams(-1,0,1));
         grid = new LibraryGrid(host,new FavoriteSelection());
-        grid.setNumColumns(2);
         grid.setHorizontalSpacing(dp(16));
         grid.setVerticalSpacing(dp(16));
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         grid.setOverScrollMode(View.OVER_SCROLL_NEVER);
         grid.setVerticalScrollBarEnabled(false);
         grid.setSelector(android.R.color.transparent);
-        grid.setPadding(0,0,0,dp(92));
+        grid.setPadding(0,0,0,dp(Ui.wide(host) ? 16 : 104));
         grid.setClipToPadding(false);
         grid.setAdapter(tiles);
         grid.setOnItemClickListener((parent,cell,i,id) -> {
@@ -134,7 +146,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             if (selecting) toggle(video);
             else {
                 try { host.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(video.link().url()))); }
-                catch (android.content.ActivityNotFoundException e) { toast("没有可打开视频的应用"); }
+                catch (android.content.ActivityNotFoundException e) { toast("没有可打开"+itemName()+"的应用"); }
             }
         });
         empty = new LibraryEmptyState(host);
@@ -144,6 +156,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
                 () -> !selecting && !loginPending && !app.sessions.clearing(platform),this::refresh);
         area.addView(pull,-1,-1);
         searchBox = Ui.row(host);
+        searchBox.setVisibility(View.GONE);
         Ui.floatingSurface(searchBox);
         search = new EditText(host);
         search.setSingleLine();
@@ -186,11 +199,8 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
                 android.content.res.ColorStateList.valueOf(0x30ffffff),
                 Ui.shape(Ui.accent(host),24,host),null));
         footer.addView(download,-2,dp(48));
-        for (View v : new View[]{searchBox,footer}) {
-            var floating = new FrameLayout.LayoutParams(-1,dp(48),Gravity.BOTTOM);
-            floating.setMargins(dp(12),0,dp(12),dp(16));
-            area.addView(v,floating);
-        }
+        controls.add(searchBox,12);
+        controls.add(footer,12);
         setContentView(root);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -199,6 +209,23 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
 
     private int dp(int n) { return Ui.dp(host,n); }
     private void toast(String text) { Toast.makeText(host,text,Toast.LENGTH_SHORT).show(); }
+
+    record State(String platform, int revision, int filter, String query, boolean selecting,
+                 List<String> selected, int first) {}
+    private State restoring;
+
+    State state() {
+        if (restoring != null) return restoring;
+        return new State(platform,accountRevision,filterMode,search.getText().toString(),selecting,
+                List.copyOf(selected.keySet()),grid.getFirstVisiblePosition());
+    }
+
+    void restore(State state) {
+        if (!platform.equals(state.platform()) || app.sessions.revision(platform)!=state.revision()) return;
+        restoring = state;
+        filterMode = state.filter();
+        search.setText(state.query());
+    }
 
     @Override public void show() {
         super.show();
@@ -324,8 +351,12 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         tiles.notifyDataSetChanged();
         menu.close();
         if (app.sessions.clearing(platform)) {
+            hasSnapshot = false;
+            status.setVisibility(View.GONE);
             message.removeAllViews();
-            message.addView(Ui.text(host,"正在退出账号…",15,Ui.muted(host)));
+            var signingOut = Ui.text(host,"正在退出账号…",15,Ui.muted(host));
+            signingOut.setGravity(Gravity.CENTER);
+            message.addView(signingOut);
             message.setVisibility(View.VISIBLE);
             drawBars();
             return;
@@ -374,6 +405,8 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     }
 
     private void sync(boolean restoreFolder) {
+        if (restoring != null && (!platform.equals(restoring.platform())
+                || app.sessions.revision(platform)!=restoring.revision())) restoring = null;
         stop();
         transfers.recheckFiles();
         if (app.sessions.clearing(platform)) {
@@ -438,7 +471,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     private void startSync(int request,FavoriteStore store,String wanted,FavoriteStore.Snapshot cached,boolean manual) {
         try { source = new FavoriteSource(host,platform); }
         catch (RuntimeException e) { problem(request,e); return; }
-        var api = new Favorites(platform,source);
+        var api = source;
         job = worker.submit(() -> {
             try {
                 var result = api.synchronize(wanted,cached,manual,front -> {
@@ -499,12 +532,28 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         if (complete) status.setVisibility(View.GONE);
         else if (snapshot.pending()) {
             status.setOnClickListener(null);
-            status.setText("已加载 " + snapshot.videos().size() + " 条，" + (more ? "继续加载中…" : "正在核对分组…"));
+            status.setClickable(false);
+            loadingIcon.setVisibility(View.VISIBLE);
+            int count = isXhs() ? snapshot.ordered() : snapshot.videos().size();
+            statusText.setText("已加载 " + count + " 条，" + (more ? "继续加载中…" : "正在核对分组…"));
             status.setVisibility(View.VISIBLE);
         }
         items.clear();
         items.addAll(snapshot.videos());
         filter(first || switched);
+        if (first && restoring != null) {
+            if (restoring.selecting() && !visible.isEmpty()) {
+                selecting = true;
+                var available = new java.util.HashMap<String,ShareLink>();
+                for (var video : visible) available.put(video.link().workKey(),video.link());
+                for (String id : restoring.selected()) {
+                    var link = available.get(id);
+                    if (link != null && !transfers.active(link)) selected.put(id,link);
+                }
+            }
+            if (!visible.isEmpty()) grid.setSelection(Math.min(restoring.first(),visible.size()-1));
+            restoring = null;
+        }
         if (first || folderChanged) drawBars();
         if (complete && !first) updateBadges();
         if (fillingSelection) fillSelection();
@@ -534,19 +583,17 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             resetSelection();
             tiles.notifyDataSetChanged();
         }
-        if (!hasSnapshot || loggedOut) {
+        if (!hasSnapshot || items.isEmpty()) {
+            restoring = null;
+            hasSnapshot = false;
             resetSelection();
-            message.removeAllViews();
-            message.setVisibility(View.VISIBLE);
-            String name = LoginSessions.name(platform);
-            message.addView(Ui.heading(host,loggedOut ? "登录后查看" + name + "收藏" : "暂时无法同步" + name + "收藏",17));
-            Ui.gap(message,14);
-            if (!loggedOut) message.addView(Ui.action(host,"重新同步",true,() -> sync(true)));
-            Ui.gap(message,6);
-            message.addView(Ui.action(host,loggedOut ? "登录" + name : "登录 / 验证",loggedOut,this::login));
+            clearSearch();
+            status.setVisibility(View.GONE);
+            showAccessPrompt(loggedOut);
         } else {
             filter(false);
-            status.setText("已保留 " + items.size() + " 条，点此重试");
+            loadingIcon.setVisibility(View.GONE);
+            statusText.setText("已保留 " + items.size() + " 条，点此重试");
             status.setVisibility(View.VISIBLE);
             status.setOnClickListener(v -> {
                 var saved = app.sessions.favorites(platform).cached(folders.isEmpty() ? "" : folders.get(index).id());
@@ -555,6 +602,39 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             });
         }
         drawBars();
+    }
+
+    private void showAccessPrompt(boolean loggedOut) {
+        String name = LoginSessions.name(platform);
+        var prompt = new LibraryEmptyState(host);
+        int pad = dp(Ui.shortWindow(host) ? 4 : 16);
+        prompt.setPadding(dp(16),pad,dp(16),Ui.wide(host) ? pad : dp(100));
+        prompt.show(loggedOut ? Ui.platformIcon(platform) : R.drawable.ic_refresh,
+                loggedOut ? "登录后查看" + name + "收藏" : "暂时无法同步" + name + "收藏",
+                loggedOut ? (Favorites.BILI.equals(platform) ? "同步收藏夹，批量下载喜欢的视频。" : "同步收藏夹，批量下载图文和视频。")
+                        : "请检查网络连接，或重新登录账号。");
+        var action = Ui.pill(host,loggedOut ? "登录" + name : "重新同步",Ui.Tone.PRIMARY,44,
+                loggedOut ? this::login : () -> sync(true));
+        action.setPaddingRelative(dp(24),dp(6),dp(24),dp(6));
+        var params = new LinearLayout.LayoutParams(-2,-2);
+        params.topMargin = dp(20);
+        prompt.addView(action,params);
+        if (!loggedOut) {
+            var login = Ui.pill(host,"登录 / 验证",Ui.Tone.NEUTRAL,44,this::login);
+            login.setPaddingRelative(dp(24),dp(6),dp(24),dp(6));
+            var secondary = new LinearLayout.LayoutParams(-2,-2);
+            secondary.topMargin = dp(10);
+            prompt.addView(login,secondary);
+        }
+        var scroll = new ScrollView(host);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setFillViewport(true);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        scroll.addView(prompt,-1,-2);
+        message.removeAllViews();
+        message.addView(scroll,-1,-1);
+        message.setVisibility(View.VISIBLE);
+        UiMotion.enter(prompt,6);
     }
 
     private void filter(boolean reset) {
@@ -575,7 +655,11 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             visible.addAll(next);
             if (selecting) {
                 var ids = new java.util.HashSet<String>();
-                for (var v : visible) ids.add(v.link().workKey());
+                for (var v : visible) {
+                    ids.add(v.link().workKey());
+                    // A disk snapshot has canonical URLs. Use fresh page links when available.
+                    if (isXhs()) selected.replace(v.link().workKey(),v.link());
+                }
                 if (selected.keySet().retainAll(ids) && confirmation != null) confirmation.dismiss();
             }
             tiles.notifyDataSetChanged();
@@ -599,11 +683,11 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
                 }
                 if (partialSnapshot && busy) empty.loading("正在查找…");
                 else if (partialSnapshot && failed) empty.show(R.drawable.ic_refresh,"同步尚未完成","下拉重试，查看完整的收藏。");
-                else if (!q.isEmpty() || filterMode != 0) empty.noMatches(!q.isEmpty(),"视频");
+                else if (!q.isEmpty() || filterMode != 0) empty.noMatches(!q.isEmpty(),itemName());
                 else empty.show(R.drawable.ic_bookmark,"这个收藏夹还是空的",
                         folders.isEmpty() || folders.get(index).id().isEmpty()
-                                ? "在"+LoginSessions.name(platform)+"收藏的视频会显示在这里。"
-                                : "添加到这个收藏夹的视频会显示在这里。");
+                                ? "在"+LoginSessions.name(platform)+"收藏的"+itemName()+"会显示在这里。"
+                                : "添加到这个收藏夹的"+itemName()+"会显示在这里。");
             }
             message.setVisibility(showEmpty ? View.VISIBLE : View.GONE);
             if (entering) UiMotion.enter(empty,4);
@@ -627,7 +711,8 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             var options = actions.menu();
             for (int i=0;i<FILTERS.length;i++) {
                 int mode = i;
-                actions.option(options,FILTERS[i].icon(),FILTERS[i].label(),i == filterMode,() -> {
+                var filter = i == 0 && !Favorites.BILI.equals(platform) ? new Filter("全部"+itemName(),R.drawable.ic_bookmark) : FILTERS[i];
+                actions.option(options,filter.icon(),filter.label(),i == filterMode,() -> {
                     filterMode = mode;
                     filter(true);
                     UiMotion.enter(grid,4);
@@ -653,8 +738,11 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         }
     }
 
+    private boolean isXhs() { return Favorites.XHS.equals(platform); }
+    private String itemName() { return isXhs() ? "笔记" : Favorites.BILI.equals(platform) ? "视频" : "作品"; }
+
     private String selectionTitle() {
-        return selecting ? selected.isEmpty() ? "选择视频" : "已选择 " + selected.size() + " 项" : "收藏夹";
+        return selecting ? selected.isEmpty() ? "选择"+itemName() : "已选择 " + selected.size() + " 项" : "收藏夹";
     }
 
     private void drawBars() {
@@ -673,7 +761,9 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         Ui.floatingSurface(choose);
         if (!selecting) choose.setOnClickListener(this::showOptions);
         header.addView(choose);
-        for (String key : List.of(Favorites.DOUYIN,Favorites.BILI)) {
+        int widthDp = host.getResources().getConfiguration().screenWidthDp;
+        int gap = widthDp < 360 || Ui.wide(host) && widthDp < 640 ? 8 : 12;
+        for (String key : Favorites.PLATFORMS) {
             boolean active = key.equals(platform);
             var tab = Ui.action(host,LoginSessions.name(key),false,() -> {
                 if (key.equals(platform) || selecting) return;
@@ -684,17 +774,22 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
                 index = 0;
                 clearSearch();
                 sync(true);
-                UiMotion.pop(tabs.getChildAt(key.equals(Favorites.BILI) ? 1 : 0));
+                UiMotion.pop(tabs.getChildAt(Favorites.PLATFORMS.indexOf(key)));
             });
             tab.setTextSize(15);
-            tab.setPadding(dp(16),0,dp(16),0);
+            tab.setPadding(dp(gap),0,dp(gap),0);
             tab.setBackground(Ui.shape(active ? Ui.accent(host) : 0,22,host));
             tab.setTextColor(active ? Ui.onAccent(Ui.accent(host)) : Ui.muted(host));
             tab.setSelected(active);
             tab.setEnabled(!selecting);
-            tabs.addView(tab,-2,dp(44));
+            int width = ViewGroup.LayoutParams.WRAP_CONTENT;
+            if (Favorites.DOUYIN.equals(key) || Favorites.BILI.equals(key)) {
+                float labelWidth = Math.max(tab.getPaint().measureText("抖音"),tab.getPaint().measureText("B站"));
+                width = Math.max(dp(48), (int)Math.ceil(labelWidth) + 2*dp(gap));
+            }
+            tabs.addView(tab,width,dp(44));
         }
-        if (!folders.isEmpty()) {
+        if (!folders.isEmpty() && !isXhs()) {
             folderTitle.setText(folders.get(index).name());
             folder.setContentDescription("切换收藏夹，" + folderTitle.getText());
             folder.setEnabled(!selecting);
@@ -711,15 +806,22 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         }
         if (actionsVisible != selecting) {
             actionsVisible = selecting;
-            LibrarySelection.swapBar(searchBox,!selecting);
             LibrarySelection.swapBar(footer,selecting);
             updateSelection(selecting);
         } else updateActions();
     }
 
-    private boolean actionsVisible;
+    private boolean actionsVisible, searchVisible;
 
     private void updateActions() {
+        // A zero-result search must still let the user edit or clear the query.
+        boolean searchable = !selecting && hasSnapshot && !items.isEmpty();
+        if (searchVisible != searchable) {
+            searchVisible = searchable;
+            if (!searchable && search.hasFocus()) hideKeyboard();
+            LibrarySelection.swapBar(searchBox,searchable);
+        }
+        empty.setSearchSpace(searchable);
         if (header.getChildAt(1) instanceof TextView label && !selectionTitle().contentEquals(label.getText())) {
             label.setText(selectionTitle());
             if (!grid.holding()) UiMotion.enter(label,3);
@@ -840,39 +942,23 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     }
 
     private void confirmDownload(List<ShareLink> links,int version) {
-        var dialog = new android.app.Dialog(host,Ui.dark(host) ? R.style.PocketDarkSheet : R.style.SheetTheme);
+        if (confirmation != null) return;
+        var dialog = new Confirmation(host,"重新下载"+itemName()+"？",
+                "所选内容中有已保存的"+itemName()+"。继续后，这些"+itemName()+"会重新下载。");
         confirmation = dialog;
-        dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
-        dialog.getWindow().setDimAmount(.32f);
-        var body = Ui.column(host);
-        body.setBackground(Ui.shape(Ui.cardColor(host),26,host));
-        body.setPadding(dp(20),dp(24),dp(20),dp(18));
-        var title = Ui.heading(host,"已保存的视频会重新下载",17);
-        title.setGravity(Gravity.CENTER);
-        body.addView(title,-1,-2);
-        Ui.gap(body,20);
-        var actions = Ui.row(host);
-        actions.addView(Ui.action(host,"取消",false,dialog::dismiss),new LinearLayout.LayoutParams(0,dp(44),1));
-        actions.addView(new View(host),dp(12),1);
-        actions.addView(Ui.action(host,"确定",true,() -> {
-            if (!dialog.isShowing()) return;
-            dialog.dismiss();
+        dialog.action("确定",Ui.Tone.PRIMARY,() -> {
             if (isShowing() && selecting && ticket == version && links.equals(List.copyOf(selected.values())))
                 enqueue(links);
-        }),new LinearLayout.LayoutParams(0,dp(44),1));
-        body.addView(actions,-1,-2);
-        dialog.setContentView(body);
+        });
+        dialog.cancelButton();
         dialog.setOnDismissListener(d -> { if (confirmation == dialog) confirmation = null; });
         dialog.show();
-        int width = host.getWindowManager().getCurrentWindowMetrics().getBounds().width();
-        dialog.getWindow().setLayout(Math.min(dp(340),width-dp(36)),-2);
-        UiMotion.enter(body,6);
     }
 
     private void enqueue(List<ShareLink> links) {
         int count = app.batch.startFavorites(links);
         if (count < 0) { toast("下载队列还可加入 " + (BatchDownloads.LIMIT-app.batch.pending()) + " 项"); return; }
-        if (count == 0) { toast("所选视频已在下载任务中"); return; }
+        if (count == 0) { toast("所选"+itemName()+"已在下载任务中"); return; }
         if (selecting) back();
         transferChanged();
     }
@@ -1049,15 +1135,14 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     private final class Tile extends LibrarySelection.Tile {
         final DownloadSymbol symbol = new DownloadSymbol();
         FavoriteDownloads.Badge lastBadge;
-        final ImageView cover;
+        final ImageView cover, placeholder, kind;
         FavoriteStore boundStore;
-        final TextView title, badge;
+        final TextView title, badge, photoLabel;
         Tile() {
             super(FavoriteLibrary.this.host,true);
             setBackground(Ui.shape(Ui.soft(host),24,host));
             setClipToOutline(true);
-            var placeholder = new ImageView(host);
-            placeholder.setImageResource(R.drawable.ic_broken_video);
+            placeholder = new ImageView(host);
             placeholder.setColorFilter(Ui.muted(host));
             addView(placeholder,new FrameLayout.LayoutParams(dp(36),dp(36),Gravity.CENTER));
             cover = new ImageView(host);
@@ -1068,19 +1153,34 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
                     android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
                     new int[]{0x00000000,0x99000000}));
             addView(gradient,new FrameLayout.LayoutParams(-1,dp(62),Gravity.BOTTOM));
-            var play = new ImageView(host);
-            play.setImageResource(R.drawable.ic_play_file);
-            play.setBackground(Ui.shape(0x44000000,16,host));
-            var p = new FrameLayout.LayoutParams(dp(28),dp(28),Gravity.BOTTOM|Gravity.START);
-            p.bottomMargin = p.leftMargin = dp(10);
-            addView(play,p);
+            kind = new ImageView(host);
+            kind.setImageResource(R.drawable.ic_play_file);
+            kind.setColorFilter(android.graphics.Color.WHITE);
+            kind.setBackground(Ui.shape(0x44000000,16,host));
+            kind.setContentDescription("视频");
+            var caption = Ui.row(host);
+            caption.setGravity(Gravity.CENTER_VERTICAL);
+            caption.addView(kind,dp(28),dp(28));
+            photoLabel = Ui.text(host,"图文",12,0xffffffff);
+            photoLabel.setGravity(Gravity.CENTER);
+            photoLabel.setSingleLine();
+            photoLabel.setIncludeFontPadding(false);
+            photoLabel.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));
+            photoLabel.setBackground(Ui.shape(0x38ffffff,5,host));
+            photoLabel.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_favorite_photos,0,0,0);
+            photoLabel.setCompoundDrawablePadding(dp(3));
+            photoLabel.setPadding(dp(5),0,dp(5),0);
+            caption.addView(photoLabel,-2,dp(23));
             title = Ui.text(host,"",13,0xffffffff);
             title.setSingleLine();
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             title.setGravity(Gravity.CENTER_VERTICAL);
+            var text = new LinearLayout.LayoutParams(0,dp(28),1);
+            text.setMarginStart(dp(6));
+            caption.addView(title,text);
             var t = new FrameLayout.LayoutParams(-1,dp(28),Gravity.BOTTOM);
-            t.setMargins(dp(44),0,dp(12),dp(10));
-            addView(title,t);
+            t.setMargins(dp(10),0,dp(10),dp(10));
+            addView(caption,t);
             badge = Ui.text(host,"",12,0xffffffff);
             badge.setGravity(Gravity.CENTER);
             badge.setSingleLine(true);
@@ -1102,12 +1202,15 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
                 setLayoutParams(new AbsListView.LayoutParams(-1,side));
             var store = app.sessions.favorites(platform);
             boolean same = store == boundStore && video.equals(getTag());
-            boolean sameWork = store == boundStore && getTag() instanceof Favorites.Video old && old.link().equals(video.link());
+            boolean sameWork = store == boundStore && getTag() instanceof Favorites.Video old && old.link().workKey().equals(video.link().workKey());
             boundStore = store;
             if (!sameWork) reflow.reset(this);
             if (!same) {
                 setTag(video);
                 title.setText(video.title());
+                placeholder.setImageResource(video.photo() ? R.drawable.ic_broken_image : R.drawable.ic_broken_video);
+                kind.setVisibility(video.photo() ? View.GONE : View.VISIBLE);
+                photoLabel.setVisibility(video.photo() ? View.VISIBLE : View.GONE);
                 var previous = reflow.before.get(video.link().workKey());
                 var image = previous == null ? null : previous.image();
                 if (!sameWork && image != null) cover.setImageBitmap(image);

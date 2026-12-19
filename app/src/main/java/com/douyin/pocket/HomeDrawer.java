@@ -31,7 +31,7 @@ final class HomeDrawer extends FrameLayout {
         panel.setClickable(true);
         panel.setBackgroundColor(Ui.bg(host));
         panel.setElevation(dp(12));
-        Ui.insets(host, panel);
+        Ui.insets(host,panel,12,0);
         panel.setAccessibilityPaneTitle("侧边栏");
         var header = Ui.row(host);
         header.addView(Ui.heading(host,"轻存",21),new LinearLayout.LayoutParams(0,-2,1));

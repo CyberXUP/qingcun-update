@@ -31,6 +31,30 @@ public class FavoriteStoreTest {
         return new Favorites("douyin",(url,body) -> replies.remove());
     }
 
+    @Test public void olderVideoOnlyCacheIsRecheckedForAlbums() throws Exception {
+        store().write(prior);
+        var path=temp.getRoot().toPath().resolve("favorites-douyin-a/list-.json");
+        var data=new org.json.JSONObject(java.nio.file.Files.readString(path));
+        data.remove("includesPhotos");
+        java.nio.file.Files.writeString(path,data.toString());
+        var legacy=store().read("");
+        assertTrue(legacy.pending());
+        assertEquals(3,legacy.videos().size());
+        var result=api("""
+            {"status_code":0,"aweme_list":[{"aweme_id":"12345678","aweme_type":68,
+             "image_post_info":{"images":[{"url_list":["https://p.douyinpic.com/1"]}]}},
+             {"aweme_id":"22345678","aweme_type":68,"status":{"is_delete":1}},
+             {"aweme_id":"33345678","article_info":{}}],"has_more":0}
+            """).synchronize("",legacy,false,s -> {});
+        assertEquals(1,result.videos().size());
+        assertEquals("https://p.douyinpic.com/1",result.videos().get(0).cover());
+        store().write(result);
+        var restored=store().read("");
+        assertFalse(restored.pending());
+        assertTrue(restored.videos().get(0).photo());
+        assertEquals("https://www.douyin.com/note/12345678",restored.videos().get(0).link().url());
+    }
+
     @Test public void coldReadAndLogoutIsolation() throws Exception {
         var cache=store();
         cache.write(prior);

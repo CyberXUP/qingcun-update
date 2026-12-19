@@ -61,10 +61,13 @@ final class FavoriteStore {
             for (int i=0;i<rows.length();i++) {
                 var row = rows.getJSONArray(i);
                 String vid = row.getString(0);
-                var link = Favorites.BILI.equals(platform)
-                        ? ShareLink.fromUrl("https://www.bilibili.com/video/"+vid) : ShareLink.ofId(vid);
+                var link = switch (platform) {
+                    case Favorites.XHS -> ShareLink.fromUrl("https://www.xiaohongshu.com/explore/"+vid);
+                    case Favorites.BILI -> ShareLink.fromUrl("https://www.bilibili.com/video/"+vid);
+                    default -> Favorites.douyinLink(vid,row.optBoolean(3,false));
+                };
                 if (link == null || !vid.equals(link.videoId())) return null;
-                videos.add(new Favorites.Video(link,row.getString(1),row.getString(2),""));
+                videos.add(new Favorites.Video(link,row.getString(1),row.getString(2),"",row.optBoolean(3,false)));
             }
             String cursor = data.optString("cursor","");
             if (!cursor.isEmpty() && !cursor.matches("[0-9]{1,25}")) return null;
@@ -74,6 +77,12 @@ final class FavoriteStore {
             var prior = data.optJSONArray("past");
             if (prior != null) for (int i=0;i<prior.length();i++) past.add(prior.getString(i));
             String resume = data.has("resume") ? data.getString("resume") : null;
+            // Older Douyin snapshots filtered out albums. Keep displaying the old rows but
+            // force one complete scan before allowing the two-page check or cursor resume.
+            if (Favorites.DOUYIN.equals(platform) && !data.optBoolean("includesPhotos")) {
+                resume = "0";
+                ordered = 0;
+            }
             if (resume != null && !resume.matches("[0-9]{0,25}")) return null;
             var snapshot = new Snapshot(List.copyOf(folders),data.getInt("index"),List.copyOf(videos),
                     cursor.isEmpty() ? null : cursor,data.optString("anchor",""),ordered,Set.copyOf(past),resume);
@@ -103,11 +112,14 @@ final class FavoriteStore {
         var folders = new JSONArray();
         for (var f : snapshot.folders()) folders.put(new JSONArray().put(f.id()).put(f.name()));
         var videos = new JSONArray();
-        for (var v : snapshot.videos())
-            videos.put(new JSONArray().put(v.link().videoId()).put(v.title()).put(v.author()));
+        for (var v : snapshot.videos()) {
+            var row = new JSONArray().put(v.link().videoId()).put(v.title()).put(v.author());
+            if (v.photo()) row.put(true);
+            videos.put(row);
+        }
         String json;
         try {
-            json = new JSONObject().put("folders",folders).put("index",snapshot.index()).put("videos",videos)
+            json = new JSONObject().put("folders",folders).put("index",snapshot.index()).put("videos",videos).put("includesPhotos",true)
                     .put("ordered",snapshot.ordered()).put("past",new JSONArray(snapshot.past()))
                     .put("resume",snapshot.resume()).put("cursor",snapshot.next()).put("anchor",snapshot.anchor()).toString();
         } catch (org.json.JSONException e) { throw new IOException(e); }

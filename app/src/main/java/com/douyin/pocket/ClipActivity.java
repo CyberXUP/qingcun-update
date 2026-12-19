@@ -5,7 +5,6 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 
 /** Receives Android shares and shows their progress when the floating control is off. */
 public final class ClipActivity extends Activity {
@@ -14,7 +13,7 @@ public final class ClipActivity extends Activity {
     private String sharedUrl;
     private boolean waitingForShareConfirmation;
     private boolean waitingForDouyinChoice;
-    private android.app.AlertDialog douyinDialog;
+    private android.app.Dialog douyinDialog;
     private MediaInfo shownMedia;
     private String shownState;
     private int selectedQuality;
@@ -32,13 +31,9 @@ public final class ClipActivity extends Activity {
             waitingForShareConfirmation = saved.getBoolean("waiting_share_confirmation");
             waitingForDouyinChoice = saved.getBoolean("waiting_douyin_choice");
         }
-        var scroll = new ScrollView(this);
         body = Ui.column(this);
-        body.setBackground(Ui.shape(Ui.cardColor(this), Ui.CARD_RADIUS, this));
-        int padding = Ui.dp(this, 16);
-        body.setPadding(padding, padding, padding, padding);
-        scroll.addView(body);
-        setContentView(scroll);
+        setContentView(Confirmation.surface(this,body));
+        Confirmation.size(this,getWindow());
         render();
         if (waitingForDouyinChoice) {
             var link = ShareLink.extract(sharedUrl);
@@ -155,13 +150,10 @@ public final class ClipActivity extends Activity {
         if (waitingForShareConfirmation) {
             body.removeAllViews();
             var link = ShareLink.extract(sharedUrl);
-            body.addView(Ui.heading(this, "解析分享链接", 20));
-            if (link != null) {
-                String destination = BiliForwardActivity.available(this, link) ? " · 在原版轻存中继续" : "";
-                body.addView(Ui.text(this, link.platformName() + destination, 14, Ui.muted(this)));
-            }
-            body.addView(Ui.button(this, "解析", true, this::confirmShare));
-            body.addView(Ui.button(this, "取消", false, this::finish));
+            String destination = BiliForwardActivity.available(this, link) ? " · 在原版轻存中继续" : "";
+            Confirmation.heading(body,"解析分享链接",link == null ? null : link.platformName() + destination);
+            Confirmation.add(body,"解析",Ui.Tone.PRIMARY,this::confirmShare);
+            Confirmation.add(body,"取消",Ui.Tone.NEUTRAL,this::finish);
             return;
         }
         boolean active = !waitingForDouyinChoice && sharedUrl != null && sharedUrl.equals(app.inputUrl);
@@ -186,7 +178,7 @@ public final class ClipActivity extends Activity {
         shownMedia = media;
         shownState = state;
         body.removeAllViews();
-        body.addView(Ui.heading(this, "保存分享作品", 20));
+        Confirmation.heading(body,"保存分享作品",null);
         if (media != null) {
             Ui.gap(body, 12);
             body.addView(Ui.heading(this, media.title(), 16));

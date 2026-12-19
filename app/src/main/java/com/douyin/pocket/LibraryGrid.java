@@ -42,6 +42,22 @@ final class LibraryGrid extends GridView {
         });
     }
 
+    private boolean mosaic = true;
+
+    void mosaic(boolean enabled) {
+        if (mosaic == enabled) return;
+        mosaic = enabled;
+        requestLayout();
+    }
+
+    @Override protected void onMeasure(int widthSpec,int heightSpec) {
+        int width = MeasureSpec.getSize(widthSpec)-getPaddingLeft()-getPaddingRight();
+        // Use the actual viewport after cutouts, system bars and page margins.
+        int columns = Math.max(2,Math.round((width+getHorizontalSpacing())/(float)Ui.dp(getContext(),164)));
+        setNumColumns(mosaic ? columns : 1);
+        super.onMeasure(widthSpec,heightSpec);
+    }
+
     boolean holding() { return anchor != INVALID_POSITION; }
 
     @Override public boolean onTouchEvent(MotionEvent event) {

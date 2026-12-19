@@ -19,12 +19,19 @@ final class FavoriteSource implements Favorites.Reader, AutoCloseable {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final CompletableFuture<Void> ready = new CompletableFuture<>();
     private final boolean bili;
+    private final String platform;
     private WebView web;
     private volatile boolean closed;
 
     FavoriteSource(Activity host, String platform) {
+        this.platform = platform;
         bili = Favorites.BILI.equals(platform);
         if (bili) return;
+        if (Favorites.XHS.equals(platform)) {
+            openXhs(host);
+            return;
+        }
+        if (!Favorites.DOUYIN.equals(platform)) throw new IllegalArgumentException();
         web = new WebView(host);
         LoginSessions.configure(web);
         web.setWebViewClient(new WebViewClient() {
@@ -46,6 +53,53 @@ final class FavoriteSource implements Favorites.Reader, AutoCloseable {
             }
         });
         web.loadUrl(HOME);
+    }
+
+    FavoriteStore.Snapshot synchronize(String wanted,FavoriteStore.Snapshot cached,boolean manual,
+            java.util.function.Consumer<FavoriteStore.Snapshot> first) throws Exception {
+        if (Favorites.XHS.equals(platform)) return XhsFavorites.read(this::xhsStep,cached,first);
+        return new Favorites(platform,this).synchronize(wanted,cached,manual,first);
+    }
+
+    private void openXhs(Activity host) {
+        web = new WebView(host);
+        LoginSessions.configure(web);
+        // The site's card grid uses viewport dimensions and lazy loading. Give it a real
+        // viewport underneath the dialog, without exposing a second interactive surface.
+        web.setAlpha(0f);
+        web.setFocusable(false);
+        web.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest request) {
+                return request.isForMainFrame() && !XhsFavorites.trusted(request.getUrl().toString());
+            }
+            @Override public void onPageFinished(WebView v,String url) {
+                if (XhsFavorites.trusted(url)) ready.complete(null);
+                else ready.completeExceptionally(new IOException());
+            }
+            @Override public void onReceivedError(WebView v,WebResourceRequest request,android.webkit.WebResourceError e) {
+                if (request.isForMainFrame()) ready.completeExceptionally(new IOException());
+            }
+        });
+        android.view.ViewGroup content = host.findViewById(android.R.id.content);
+        content.addView(web,0,new android.view.ViewGroup.LayoutParams(-1,-1));
+        web.loadUrl(LoginSessions.home(platform));
+    }
+
+    private JSONObject xhsStep() throws Exception {
+        ready.get(22,TimeUnit.SECONDS);
+        if (closed || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        var reply = new CompletableFuture<String>();
+        main.post(() -> {
+            if (closed || web == null || !XhsFavorites.trusted(web.getUrl())) {
+                reply.cancel(false);
+                return;
+            }
+            web.evaluateJavascript(XhsFavorites.STEP,reply::complete);
+        });
+        String value = reply.get(8,TimeUnit.SECONDS);
+        if (value == null || value.length() > 2_000_000) throw new IOException();
+        return new JSONObject(value);
     }
 
     private static boolean trusted(String url) {
@@ -124,6 +178,7 @@ final class FavoriteSource implements Favorites.Reader, AutoCloseable {
         main.removeCallbacksAndMessages(null);
         if (web != null) {
             web.stopLoading();
+            if (web.getParent() instanceof android.view.ViewGroup parent) parent.removeView(web);
             web.destroy();
             web = null;
         }

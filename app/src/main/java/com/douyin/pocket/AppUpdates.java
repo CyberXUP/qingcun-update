@@ -1,6 +1,7 @@
 package com.douyin.pocket;
 
-import android.app.AlertDialog;
+import android.app.Dialog;
+import android.view.Gravity;
 import android.content.*;
 import android.content.pm.*;
 import android.net.Uri;
@@ -110,59 +111,113 @@ final class AppUpdates {
         }
     }
 
-    private void show(AlertDialog.Builder builder) {
-        var next = builder.create();
+    private void show(Confirmation next) {
         dialog = next;
         next.setOnDismissListener(d -> { if (dialog == next) dialog = null; });
-        Ui.showDialog(next);
+        next.show();
+    }
+
+    private final class UpdateSheet extends Dialog {
+        final LinearLayout panel = Ui.column(host);
+        final LinearLayout content = Ui.column(host);
+        final UpdateDrag drag = new UpdateDrag(panel,this);
+
+        UpdateSheet(String title,boolean handleVisible) {
+            super(AppUpdates.this.host,Ui.dark(host) ? R.style.PocketDarkSheet : R.style.SheetTheme);
+            var window = getWindow();
+            window.setGravity(Gravity.BOTTOM);
+            window.setDimAmount(.50f);
+            window.setWindowAnimations(0);
+            var surface = Ui.shape(Ui.cardColor(host),0,host);
+            float r = Ui.dp(host,34);
+            surface.setCornerRadii(new float[]{r,r,r,r,0,0,0,0});
+            panel.setBackground(surface);
+            panel.setClipToOutline(true);
+            int pad = Ui.dp(host,16);
+            content.setPadding(pad,0,pad,pad);
+            var grip = new FrameLayout(host);
+            if (handleVisible) {
+                var handle = new View(host);
+                handle.setBackground(Ui.shape(Ui.line(host),2,host));
+                grip.addView(handle,new FrameLayout.LayoutParams(Ui.dp(host,34),Ui.dp(host,4),Gravity.CENTER));
+            }
+            panel.addView(grip,-1,Ui.dp(host,handleVisible ? 36 : 24));
+            grip.setContentDescription("下拉关闭更新提示");
+            grip.setOnTouchListener(drag);
+            grip.setOnClickListener(v -> drag.settle(true));
+            var icon = new ImageView(host);
+            icon.setImageResource(R.drawable.ic_refresh);
+            icon.setColorFilter(Ui.accent(host));
+            icon.setBackground(Ui.outline(Ui.cardColor(host),Ui.line(host),12,host));
+            int inset = Ui.dp(host,10);
+            icon.setPadding(inset,inset,inset,inset);
+            var lp = new LinearLayout.LayoutParams(Ui.dp(host,48),Ui.dp(host,48));
+            lp.gravity = Gravity.CENTER_HORIZONTAL;
+            content.addView(icon,lp);
+            Ui.gap(content,12);
+            var heading = Ui.heading(host,title,22);
+            heading.setTypeface(android.graphics.Typeface.create(heading.getTypeface(),600,false));
+            heading.setGravity(Gravity.CENTER);
+            heading.setAccessibilityHeading(true);
+            content.addView(heading,-1,-2);
+            var scroll = new ScrollView(host);
+            scroll.addView(content,-1,-2);
+            panel.addView(scroll,-1,-2);
+            setContentView(panel);
+            setCanceledOnTouchOutside(true);
+            setOnDismissListener(d -> {
+                drag.clear();
+                if (dialog == this) dialog = null;
+            });
+        }
+
+        void message(String text,int size) {
+            var label = Ui.text(host,text,size,Ui.dark(host) ? Ui.muted(host) : 0xff616161);
+            label.setGravity(Gravity.CENTER);
+            int side = Ui.dp(host,8);
+            label.setPadding(side,0,side,0);
+            label.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_BALANCED);
+            label.setLineHeight(Math.max(Ui.dp(host,size == 16 ? 24 : 20),label.getPaint().getFontMetricsInt(null)));
+            content.addView(label,-1,-2);
+        }
+
+        @Override public void cancel() {
+            if (isShowing()) drag.settle(true);
+            else super.cancel();
+        }
+
+        void open() {
+            dialog = this;
+            show();
+            int width = host.getWindowManager().getCurrentWindowMetrics().getBounds().width();
+            getWindow().setLayout(Math.min(width,Ui.dp(host,540)),-2);
+            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                panel.setTranslationY(host.getResources().getDisplayMetrics().heightPixels);
+                panel.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                    @Override public void onLayoutChange(View v,int l,int t,int right,int bottom,
+                            int oldL,int oldT,int oldR,int oldB) {
+                        v.removeOnLayoutChangeListener(this);
+                        v.setTranslationY(v.getHeight());
+                        v.animate().translationY(0).setDuration(300)
+                                .setInterpolator(new android.view.animation.PathInterpolator(.18f,.78f,.22f,1f)).start();
+                    }
+                });
+            }
+        }
     }
 
     private void offer(UpdateFeed update) {
         if (dialog != null) return;
-        class UpdateSheet extends android.app.Dialog {
-            UpdateDrag drag;
-            UpdateSheet() { super(AppUpdates.this.host); }
-            @Override public void cancel() {
-                if (drag != null && isShowing()) drag.settle(true);
-                else super.cancel();
-            }
-        }
-        var sheet = new UpdateSheet();
-        dialog = sheet;
-        sheet.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
-        var window = sheet.getWindow();
-        window.setBackgroundDrawableResource(android.R.color.transparent);
-        window.setGravity(android.view.Gravity.BOTTOM);
-        window.setDimAmount(.4f);
-        window.setWindowAnimations(0);
-        var panel = Ui.column(host);
-        var scroll = new ScrollView(host);
-        var surface = Ui.shape(Ui.cardColor(host),0,host);
-        float r = Ui.dp(host,28);
-        surface.setCornerRadii(new float[]{r,r,r,r,0,0,0,0});
-        panel.setBackground(surface);
-        panel.setClipToOutline(true);
-        var content = Ui.column(host);
-        int pad = Ui.dp(host,20);
-        content.setPadding(pad,0,pad,pad);
-        var grip = new FrameLayout(host);
-        var handle = new View(host);
-        handle.setBackground(Ui.shape(Ui.line(host),2,host));
-        grip.addView(handle,new FrameLayout.LayoutParams(Ui.dp(host,34),Ui.dp(host,4),android.view.Gravity.CENTER));
-        panel.addView(grip,-1,Ui.dp(host,48));
-        grip.setContentDescription("下拉关闭更新提醒");
-        var drag = new UpdateDrag(panel,sheet);
-        sheet.drag = drag;
-        grip.setOnTouchListener(drag);
-        grip.setOnClickListener(v -> drag.settle(true));
-        content.addView(Ui.heading(host,"发现新版本 " + displayVersion(update.version()),22));
+        var sheet = new UpdateSheet("发现新版本 " + displayVersion(update.version()),true);
+        var content = sheet.content;
+        var drag = sheet.drag;
         Ui.gap(content,4);
         String summary = String.format(Locale.CHINA,"当前版本 %s  ·  %.1f MB",version(),update.size()/1000000.0);
-        content.addView(Ui.text(host,summary,13,Ui.muted(host)));
+        sheet.message(summary,14);
         Ui.gap(content,20);
         content.addView(Ui.text(host,update.notes(),15,Ui.ink(host)));
         Ui.gap(content,12);
-        content.addView(Ui.text(host,"下载完成后，请按系统提示确认安装。",13,Ui.muted(host)));
+        sheet.message("下载完成后，请按系统提示确认安装。",14);
         Ui.gap(content,14);
         content.addView(Ui.pageButton(host,"立即更新",true,() -> {
             if (dialog != sheet || closed) return;
@@ -173,6 +228,7 @@ final class AppUpdates {
                 else pending = update;
             });
         }));
+        Ui.gap(content,12);
         content.addView(Ui.pageButton(host,"稍后提醒",false,() -> drag.settle(true)));
         var skip = Ui.button(host,"忽略此版本",false,() -> {
             prefs.edit().putInt(SKIP,update.code()).apply();
@@ -183,28 +239,7 @@ final class AppUpdates {
         skip.setMinimumHeight(Ui.dp(host,48));
         skip.setTextColor(Ui.muted(host));
         content.addView(skip);
-        scroll.addView(content);
-        panel.addView(scroll,new LinearLayout.LayoutParams(-1,-2));
-        sheet.setContentView(panel);
-        sheet.setCanceledOnTouchOutside(true);
-        sheet.setOnDismissListener(d -> {
-            drag.clear();
-            if (dialog == sheet) dialog = null;
-        });
-        sheet.show();
-        window.setLayout(-1,-2);
-        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
-            panel.setTranslationY(host.getResources().getDisplayMetrics().heightPixels);
-            panel.addOnLayoutChangeListener(new android.view.View.OnLayoutChangeListener() {
-                @Override public void onLayoutChange(android.view.View v,int l,int t,int right,int bottom,
-                        int oldL,int oldT,int oldR,int oldB) {
-                    v.removeOnLayoutChangeListener(this);
-                    v.setTranslationY(v.getHeight());
-                    v.animate().translationY(0).setDuration(300)
-                            .setInterpolator(new android.view.animation.PathInterpolator(.18f,.78f,.22f,1f)).start();
-                }
-            });
-        }
+        sheet.open();
     }
 
     /** The handle stays fixed above the scrollable release notes. */
@@ -291,21 +326,20 @@ final class AppUpdates {
     }
 
     private void download(UpdateFeed update) {
-        var layout = Ui.column(host);
-        int pad = Ui.dp(host, 24);
-        layout.setPadding(pad, pad, pad, 0);
+        var progress = new Confirmation(host,"正在下载 " + displayVersion(update.version()),null);
+        progress.setCancelable(false);
+        var layout = progress.body;
+        Ui.gap(layout,20);
         var bar = new ProgressBar(host, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(100);
         Ui.styleDownloadProgress(bar);
         var label = Ui.text(host, "正在连接 GitHub…", 14, Ui.muted(host));
         layout.addView(bar,-1,Ui.dp(host,4));
-        layout.addView(label);
-        show(new AlertDialog.Builder(host).setTitle("正在下载 " + displayVersion(update.version())).setView(layout)
-                .setCancelable(false).setNegativeButton("取消", null));
-        var progress = (AlertDialog)dialog;
-        progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
-            if (dialog != progress) return;
-            v.setEnabled(false);
+        Ui.gap(layout,8);
+        label.setGravity(Gravity.CENTER);
+        layout.addView(label,-1,-2);
+        Confirmation.add(layout,"取消",Ui.Tone.NEUTRAL,() -> {
+            if (dialog != progress || transfer == null) return;
             if (transfer != null) transfer.cancel(true);
             transfer = null;
             progress.getWindow().setWindowAnimations(0);
@@ -318,6 +352,7 @@ final class AppUpdates {
                     .setDuration(260).setInterpolator(new android.view.animation.PathInterpolator(.33f,0,.3f,1))
                     .withEndAction(() -> { if (progress.isShowing()) progress.dismiss(); }).start();
         });
+        show(progress);
         transfer = worker.submit(() -> {
             File partial = null;
             try {
@@ -354,15 +389,19 @@ final class AppUpdates {
             failure(error instanceof SecurityException ? "安装包校验失败，已阻止安装。" : "下载失败，请检查网络和剩余存储空间。",
                     () -> download(update));
         } else if (host.getPackageManager().canRequestPackageInstalls()) install(update);
-        else show(new AlertDialog.Builder(host).setTitle("允许轻存安装更新")
-                .setMessage("安装包已通过校验。请在系统设置中允许此来源，然后返回轻存确认安装。")
-                .setNegativeButton("取消", null).setPositiveButton("去设置", (d,w) -> {
-                    ready = update;
-                    try {
-                        host.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                Uri.parse("package:" + host.getPackageName())));
-                    } catch (RuntimeException e) { ready = null; message("请在系统设置中允许轻存安装应用"); }
-                }));
+        else {
+            var prompt = new Confirmation(host,"允许轻存安装更新",
+                    "安装包已通过校验。请在系统设置中允许此来源，然后返回轻存确认安装。");
+            prompt.action("去设置",Ui.Tone.PRIMARY,() -> {
+                ready = update;
+                try {
+                    host.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + host.getPackageName())));
+                } catch (RuntimeException e) { ready = null; message("请在系统设置中允许轻存安装应用"); }
+            });
+            prompt.cancelButton();
+            show(prompt);
+        }
     }
 
     private void install(UpdateFeed update) {
@@ -374,14 +413,27 @@ final class AppUpdates {
     }
 
     private void failure(String reason, Runnable retry) {
-        show(new AlertDialog.Builder(host).setTitle("轻存更新").setMessage(reason)
-                .setNegativeButton("取消", null).setPositiveButton("重试", (d,w) -> {
-                    dialog = null;
-                    retry.run();
-                }).setNeutralButton("发布页", (d,w) -> {
-                    try { host.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(UpdateFeed.RELEASES + "latest"))); }
-                    catch (RuntimeException e) { message("未找到可用浏览器"); }
-                }));
+        if (dialog != null || closed) return;
+        var sheet = new UpdateSheet("轻存更新",false);
+        Ui.gap(sheet.content,12);
+        sheet.message(reason,16);
+        Ui.gap(sheet.content,8);
+        var link = Ui.text(host,"前往 GitHub 发布页",14,Ui.ink(host));
+        link.setGravity(Gravity.CENTER);
+        link.setMinimumHeight(Ui.dp(host,44));
+        link.setOnClickListener(v -> sheet.drag.settle(true,() -> {
+            if (closed || host.isFinishing() || host.isDestroyed()) return;
+            try { host.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(UpdateFeed.RELEASES + "latest"))); }
+            catch (RuntimeException e) { message("未找到可用浏览器"); }
+        }));
+        UiMotion.press(link);
+        sheet.content.addView(link,-1,-2);
+        Ui.gap(sheet.content,14);
+        sheet.content.addView(Ui.pageButton(host,"重试",false,() -> sheet.drag.settle(true,() -> {
+            if (dialog == sheet) dialog = null;
+            if (!closed && !host.isFinishing() && !host.isDestroyed()) retry.run();
+        })));
+        sheet.open();
     }
 
     private void message(String text) { Toast.makeText(host, text, Toast.LENGTH_SHORT).show(); }
