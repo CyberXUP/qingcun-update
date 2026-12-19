@@ -772,21 +772,19 @@ public final class OverlayService extends Service {
         var openParams = new LinearLayout.LayoutParams(-2, -2);
         openParams.setMarginStart(Ui.dp(this, 6));
         compactHead.addView(stripOpen, openParams);
-        if (app.overlayLaunchMode()) {
-            var expand = new FrameLayout(this);
-            int buttonSize = Ui.dp(this, 32);
-            expand.setContentDescription("展开主界面");
-            expand.setFocusable(true);
-            expand.setBackground(Ui.outline(Ui.cardColor(this), Ui.line(this), Ui.ACTION_RADIUS, this));
-            int glyphSize = Ui.dp(this, 17);
-            expand.addView(new ExpandGlyph(this),
-                    new FrameLayout.LayoutParams(glyphSize, glyphSize, Gravity.CENTER));
-            UiMotion.press(expand);
-            expand.setOnClickListener(v -> openMainActivity());
-            var expandParams = new LinearLayout.LayoutParams(buttonSize, buttonSize);
-            expandParams.setMarginStart(Ui.dp(this, 5));
-            top.addView(expand, expandParams);
-        }
+        var expand = new FrameLayout(this);
+        int buttonSize = Ui.dp(this, 32);
+        expand.setContentDescription("打开轻存");
+        expand.setFocusable(true);
+        expand.setBackground(Ui.outline(Ui.cardColor(this), Ui.line(this), Ui.ACTION_RADIUS, this));
+        int glyphSize = Ui.dp(this, 17);
+        expand.addView(new ExpandGlyph(this),
+                new FrameLayout.LayoutParams(glyphSize, glyphSize, Gravity.CENTER));
+        UiMotion.press(expand);
+        expand.setOnClickListener(v -> openMainActivity());
+        var expandParams = new LinearLayout.LayoutParams(buttonSize, buttonSize);
+        expandParams.setMarginStart(Ui.dp(this, 5));
+        top.addView(expand, expandParams);
         top.setMinimumHeight(Ui.dp(this, 28));
         top.setOnTouchListener(new View.OnTouchListener() {
             private float startX, startY;
@@ -891,9 +889,23 @@ public final class OverlayService extends Service {
         if (!TextUtils.equals(view.getText(),value)) view.setText(value);
     }
 
+    private void setPanelTitle(TextView label, boolean detail) {
+        setLabel(label,title(detail));
+        boolean showLink = missingClipboard && pendingDouyinPrompt == null;
+        if ((label.getCompoundDrawablesRelative()[0] != null) == showLink) return;
+        var icon = showLink ? getDrawable(R.drawable.ic_share_out).mutate() : null;
+        if (icon != null) {
+            int side = Ui.dp(this,18);
+            icon.setBounds(0,0,side,side);
+            icon.setTint(ink());
+        }
+        label.setCompoundDrawablePadding(showLink ? Ui.dp(this,6) : 0);
+        label.setCompoundDrawablesRelative(icon,null,null,null);
+    }
+
     private void updateHeader() {
-        setLabel(stripTitle,title(false));
-        setLabel(detailTitle,title(true));
+        setPanelTitle(stripTitle,false);
+        setPanelTitle(detailTitle,true);
         boolean retry = clipboardDownloadCancelled();
         boolean showAction = retry || canOpenSaved();
         if (panelAnimation == null && !expanded && (stripOpen.getVisibility() == View.VISIBLE) != showAction)
@@ -1157,7 +1169,6 @@ public final class OverlayService extends Service {
             Ui.transparentAction(read);
             body.addView(read);
         }
-        if (!app.overlayLaunchMode()) body.addView(action("打开轻存", false, this::openMainActivity));
     }
 
     private void updateSave() {

@@ -36,7 +36,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     private final Runnable transferChange = this::transferChanged;
     private final FavoritePull pull;
     private final LibraryEmptyState empty;
-    private boolean manualQueued;
+    private boolean manualQueued, fromCache, manualRefresh;
     private final LibraryGrid grid;
     private final Tiles tiles = new Tiles();
     private final Reflow reflow = new Reflow();
@@ -418,6 +418,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         menu.close();
         actions.close();
         resetSelection();
+        fromCache = manualRefresh = false;
         failed = hasSnapshot = false;
         busy = true;
         status.setVisibility(View.GONE);
@@ -433,14 +434,15 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             grid.setSelection(0);
             message.removeAllViews();
             message.setVisibility(View.GONE);
-            pull.start();
+            // A disk hit must open at the same position as a memory hit.
             drawBars();
         }
         job = worker.submit(() -> {
             var cached = previous == null ? store.read(wanted) : previous;
             host.runOnUiThread(() -> {
                 if (request != ticket || !isShowing()) return;
-                if (previous == null && cached != null) display(cached,false,true);
+                if (cached == null) pull.start();
+                else if (previous == null) display(cached,false,true);
                 startSync(request,store,wanted,cached,false);
             });
         });
@@ -451,13 +453,16 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             // A background probe may only check two pages. Coalesce manual requests
             // into one full check, never run two sources for the same folder at once.
             if (!pull.refreshing()) {
-                manualQueued = hasSnapshot && !more;
+                // XHS already walks the whole collection. Join that run on pull-to-refresh.
+                manualQueued = !isXhs() && hasSnapshot && !more;
+                manualRefresh = true;
                 pull.start();
             }
             return;
         }
         if (!hasSnapshot) { sync(true); return; }
         status.setVisibility(View.GONE);
+        manualRefresh = true;
         failed = false;
         busy = true;
         if (partialSnapshot && visible.isEmpty()) empty.loading("正在查找…");
@@ -472,15 +477,20 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         try { source = new FavoriteSource(host,platform); }
         catch (RuntimeException e) { problem(request,e); return; }
         var api = source;
+        boolean backgroundXhs = isXhs() && cached != null;
         job = worker.submit(() -> {
             try {
                 var result = api.synchronize(wanted,cached,manual,front -> {
                     if (Thread.currentThread().isInterrupted()) return;
+                    // A partial scan must never replace or reorder an already displayed XHS
+                    // collection. Checkpoint a growing first import for interrupted starts.
+                    if (backgroundXhs && !cached.pending()) return;
                     if (front.pending()) {
                         store.checkpoint(front);
                         try { store.write(front); }
                         catch (java.io.IOException ignored) { /* The in-memory page remains available. */ }
                     }
+                    if (backgroundXhs) return;
                     host.runOnUiThread(() -> {
                         if (request != ticket || !isShowing()) return;
                         if (front.pending()) {
@@ -507,7 +517,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
                         manualQueued = false;
                         refresh();
                     }
-                    if (!saved) toast("已刷新，本次结果未能保存到本地");
+                    if (!saved && (!fromCache || manualRefresh)) toast("已刷新，本次结果未能保存到本地");
                 });
             } catch (Exception e) { host.runOnUiThread(() -> problem(request,e)); }
         });
@@ -526,10 +536,11 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         index = snapshot.index();
         hasSnapshot = true;
         if (!manualQueued && (first || complete)) pull.finish();
-        partialSnapshot = snapshot.pending() || (!cached && !complete);
-        more = snapshot.pending() && !snapshot.resume().isEmpty();
+        if (cached) fromCache = true;
+        partialSnapshot = !fromCache && !complete;
+        more = partialSnapshot && snapshot.pending() && !snapshot.resume().isEmpty();
         if (complete || cached || first) app.prefs().edit().putString("favorites_folder_"+platform,snapshot.id()).apply();
-        if (complete) status.setVisibility(View.GONE);
+        if (complete || fromCache) status.setVisibility(View.GONE);
         else if (snapshot.pending()) {
             status.setOnClickListener(null);
             status.setClickable(false);
@@ -582,6 +593,15 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             visible.clear();
             resetSelection();
             tiles.notifyDataSetChanged();
+        }
+        if (hasSnapshot && (fromCache || isXhs())) {
+            // Keep the search, selection and grid anchored on a transient background error.
+            // Explicit sign-out and expired logins have already cleared the account above.
+            status.setVisibility(View.GONE);
+            partialSnapshot = failed = false;
+            filter(false);
+            if (manualRefresh) toast("刷新未完成，已保留本地收藏");
+            return;
         }
         if (!hasSnapshot || items.isEmpty()) {
             restoring = null;

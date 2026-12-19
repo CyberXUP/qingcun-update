@@ -140,8 +140,12 @@ final class XhsFavorites {
           const notices = inRoot('.loading,.loading-container,.end-container,.end,.no-more,.no-more-text,.feeds-end,[class*=no-more],.error,.error-container,[role=status],[role=alert]').filter(outsideCard);
           if (notices.some(n => /加载失败|网络异常|点击重试|重新加载|请求失败|请稍后重试/.test(label(n)))) return error;
           const tail = notices.some(n => /没有更多|到底了|已经到底|全部加载完|theend|没有啦|已加载全部|已全部显示/.test(label(n).toLowerCase()));
-          const busy = !tail && (inRoot('[aria-busy=true],.loading,.loading-container .spinner').some(outsideCard)
-              || notices.some(n => /正在加载|加载中/.test(label(n))));
+          // A persistent, empty .loading wrapper is also used as a scroll sentinel.
+          // Only visible activity should prevent a stationary list from settling.
+          const busy = !tail && (inRoot('[aria-busy=true],[role=progressbar],.loading .spinner,.loading-container .spinner')
+              .some(n => outsideCard(n) && getComputedStyle(n).opacity !== '0')
+              || notices.some(n => /正在加载|加载中/.test(label(n)) || n.matches('.loading')
+                  && n.getAnimations({subtree:true}).some(a => a.playState === 'running')));
           if (!rows.length) {
             const empty = inRoot('.empty,.empty-container,.empty-state,.no-content,.empty-text,[class*=empty]')
                 .some(n => /还没.*收藏|暂无收藏|没有收藏|还未收藏|还没有内容|暂无内容|这里空空如也/.test(label(n)));
