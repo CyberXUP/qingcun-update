@@ -16,6 +16,7 @@ final class FavoriteDownloads implements AutoCloseable {
     private Set<String> active = Set.of();
     private final Map<String,Boolean> readable = new HashMap<>();
     private final Set<String> checking = new HashSet<>();
+    private final Set<String> checked = new HashSet<>();
     private final java.util.concurrent.ExecutorService files = Executors.newSingleThreadExecutor();
     private boolean closed;
 
@@ -58,7 +59,8 @@ final class FavoriteDownloads implements AutoCloseable {
     }
 
     void recheckFiles() {
-        readable.clear();
+        // Keep the last confirmed result on screen during asynchronous revalidation.
+        checked.clear();
         refresh();
     }
 
@@ -97,14 +99,15 @@ final class FavoriteDownloads implements AutoCloseable {
     private Badge saved(ShareLink link, BatchDownloads.Row row) {
         String uri = savedUri(link,row);
         if (uri.isEmpty()) return Badge.NONE;
-        if (!closed && !readable.containsKey(uri) && checking.add(uri)) {
+        if (!closed && !checked.contains(uri) && checking.add(uri)) {
             files.execute(() -> {
                 boolean valid = exists(app,uri);
                 app.main.post(() -> {
                     if (closed) return;
                     checking.remove(uri);
-                    readable.put(uri,valid);
-                    changed.run();
+                    checked.add(uri);
+                    Boolean previous = readable.put(uri,valid);
+                    if (previous == null || previous != valid) changed.run();
                 });
             });
         }

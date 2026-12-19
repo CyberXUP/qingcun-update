@@ -91,7 +91,7 @@ final class SettingsUi {
 
     void addHeaderButton(FrameLayout bar, View button, int edge) {
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x20000000),
-                Ui.shape(surface,22,host),null));
+                Ui.floatingShape(host,surface),null));
         button.setElevation(dp(6));
         button.setOutlineSpotShadowColor(0x38000000);
         UiMotion.press(button);
@@ -174,11 +174,13 @@ final class SettingsUi {
         return circle;
     }
 
-    View choice(LinearLayout group, String title, String[] options, int initial, int[] colors, IntConsumer apply) {
+    enum Style { APPEARANCE, COLOR, QUALITY, CODEC }
+
+    View choice(LinearLayout group, String title, String[] options, int initial, Style style, IntConsumer apply) {
         var anchor = row(group,title);
         var value = text("",muted);
         value.setMaxWidth(dp(148));
-        var selectedDot = colors == null ? null : dot(0);
+        var selectedDot = style == Style.COLOR ? dot(0) : null;
         if (selectedDot != null) anchor.addView(selectedDot);
         anchor.addView(value);
         var arrow = mark(Mark.DOWN, muted);
@@ -188,7 +190,7 @@ final class SettingsUi {
         int[] current = {Math.max(0,Math.min(initial,options.length-1))};
         Runnable display = () -> {
             value.setText(options[current[0]]);
-            if (selectedDot != null) selectedDot.setBackground(Ui.shape(colors[current[0]],6,host));
+            if (selectedDot != null) selectedDot.setBackground(Ui.shape(Ui.COLORS[current[0]],6,host));
             anchor.setContentDescription(title + "，" + options[current[0]]);
         };
         display.run();
@@ -196,14 +198,23 @@ final class SettingsUi {
             public void onViewAttachedToWindow(View view) {}
             public void onViewDetachedFromWindow(View view) { close(); }
         });
-        anchor.setOnClickListener(v -> open(anchor,arrow,options,current[0],colors,i -> {
+        anchor.setOnClickListener(v -> open(anchor,arrow,options,current[0],index -> switch (style) {
+            case APPEARANCE -> glyph(switch (index) {
+                case 1 -> R.drawable.ic_sun;
+                case 2 -> R.drawable.ic_moon;
+                default -> R.drawable.ic_display;
+            });
+            case COLOR -> dot(Ui.COLORS[index]);
+            case QUALITY -> glyph(R.drawable.ic_display);
+            case CODEC -> glyph(R.drawable.ic_code);
+        },i -> {
             if (current[0] == i) return;
             current[0] = i;
             display.run();
             UiMotion.enter(value,4);
             if (selectedDot != null) UiMotion.pop(selectedDot);
             apply.accept(i);
-        }));
+        },Math.max(dp(168),Math.min(anchor.getWidth(),dp(200)))));
         return anchor;
     }
 
@@ -211,23 +222,29 @@ final class SettingsUi {
 
     View folderArrow() { return mark(Mark.DOWN,ink); }
 
-    void videoActions(View anchor,String[] options,IntConsumer apply) {
-        open(anchor,null,options,-1,null,apply,dp(176));
+    private View glyph(int icon) {
+        var image = new android.widget.ImageView(host);
+        image.setImageResource(icon);
+        image.setColorFilter(ink);
+        var size = new LinearLayout.LayoutParams(dp(22),dp(22));
+        size.setMarginEnd(dp(14));
+        image.setLayoutParams(size);
+        return image;
     }
 
-    void accountActions(View anchor,String[] names,IntConsumer apply) {
-        open(anchor,null,names,-1,null,apply,dp(180));
+    record Action(int icon,String title,Runnable callback) {}
+
+    void accountActions(View anchor,Action... actions) {
+        var labels = java.util.Arrays.stream(actions).map(Action::title).toArray(String[]::new);
+        open(anchor,null,labels,-1,i -> glyph(actions[i].icon()),i -> actions[i].callback().run(),dp(180));
     }
 
     void folders(View anchor, View arrow, String[] names, int current, IntConsumer apply) {
-        if (names.length > 0) open(anchor,arrow,names,current,null,apply,dp(200));
+        if (names.length > 0) open(anchor,arrow,names,current,i -> glyph(R.drawable.ic_folder),apply,dp(216));
     }
 
-    private void open(View anchor, View arrow, String[] options, int selected, int[] colors, IntConsumer apply) {
-        open(anchor,arrow,options,selected,colors,apply,Math.min(anchor.getWidth(),dp(200)));
-    }
-
-    private void open(View anchor, View arrow, String[] options, int selected, int[] colors, IntConsumer apply, int width) {
+    private void open(View anchor, View arrow, String[] options, int selected,
+                      java.util.function.IntFunction<View> leading, IntConsumer apply, int width) {
         close();
         var list = Ui.column(host);
         list.setPadding(0,dp(8),0,dp(8));
@@ -240,14 +257,14 @@ final class SettingsUi {
         for (int i=0; i<options.length; i++) {
             int index = i;
             var item = Ui.row(host);
-            item.setPadding(dp(24),dp(6),dp(20),dp(6));
+            item.setPaddingRelative(dp(18),dp(6),dp(16),dp(6));
             item.setMinimumHeight(dp(48));
             item.setFocusable(true);
             UiMotion.press(item,.975f);
             item.setSelected(i == selected);
             item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22888888),null,
                     Ui.shape(0xffffffff,0,host)));
-            if (colors != null) item.addView(dot(colors[i]));
+            item.addView(leading.apply(i));
             item.addView(text(options[i],ink),new LinearLayout.LayoutParams(0,-2,1));
             if (i == selected) item.addView(mark(Mark.CHECK,Ui.accent(host)),dp(24),dp(24));
             item.setOnClickListener(v -> { popup.dismiss(); apply.accept(index); });

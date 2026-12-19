@@ -352,7 +352,7 @@ public final class MainActivity extends Activity {
         page.setClipChildren(false);
         page.setClipToPadding(false);
         var composer = Ui.row(this);
-        composer.setBackground(Ui.shape(Ui.cardColor(this),26,this));
+        composer.setBackground(Ui.floatingShape(this,Ui.cardColor(this)));
         composer.setElevation(Ui.dp(this,12));
         composer.setOutlineSpotShadowColor(0x55000000);
         composer.setPadding(Ui.dp(this,3),Ui.dp(this,4),Ui.dp(this,3),Ui.dp(this,4));
@@ -540,11 +540,11 @@ public final class MainActivity extends Activity {
         settings.removeAllViews();
         var display = preferences.group(null);
         preferences.choice(display, "外观", new String[]{"系统", "浅色", "深色"},
-                Ui.themeMode(this), null, mode -> {
+                Ui.themeMode(this), SettingsUi.Style.APPEARANCE, mode -> {
                     app.prefs().edit().putInt(Ui.THEME, mode).apply();
                     recreate();
                 });
-        preferences.choice(display, "主题色", Ui.COLOR_NAMES, Ui.accentIndex(this), Ui.COLORS, index -> {
+        preferences.choice(display, "主题色", Ui.COLOR_NAMES, Ui.accentIndex(this), SettingsUi.Style.COLOR, index -> {
             app.prefs().edit().putInt(Ui.ACCENT, index).apply();
             recreate();
         });
@@ -579,10 +579,10 @@ public final class MainActivity extends Activity {
         int[] steps = PocketApp.RESOLUTIONS;
         String[] labels = java.util.Arrays.stream(steps).mapToObj(PocketApp::resolutionName).toArray(String[]::new);
         qualityControls = preferences.choice(save, "默认画质", labels,
-                java.util.Arrays.binarySearch(steps, app.preferredResolution()), null,
+                java.util.Arrays.binarySearch(steps, app.preferredResolution()), SettingsUi.Style.QUALITY,
                 index -> app.prefs().edit().putInt(PocketApp.PREF_RESOLUTION, steps[index]).apply());
         preferences.choice(save, "默认编码", PocketApp.CODECS,
-                java.util.Arrays.asList(PocketApp.CODECS).indexOf(app.preferredCodec()), null,
+                java.util.Arrays.asList(PocketApp.CODECS).indexOf(app.preferredCodec()), SettingsUi.Style.CODEC,
                 index -> app.prefs().edit().putString(PocketApp.PREF_CODEC, PocketApp.CODECS[index]).apply());
         downloadModeHint = preferences.note("");
 
@@ -934,7 +934,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume(); app.watch(refresh);
         requestFirstRunNotifications();
-        if (favorites != null) favorites.returnFromLogin();
+        if (favorites != null) favorites.onHostResume();
         app.sessions.checkAll();
         if (updates != null) updates.resume();
         render();

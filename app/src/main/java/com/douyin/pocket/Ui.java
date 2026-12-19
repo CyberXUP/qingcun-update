@@ -24,6 +24,15 @@ final class Ui {
     static final int[] COLORS = {0xff365fe5,0xff00aeef,0xff00b99b,0xffb9d800,0xffffcc38,
             0xffff895e,0xffef6caa,0xffda65cf,0xff9c5cf7,0xff0d0d0d};
     private static final int BLACK_ACCENT = 9;
+    static int platformIcon(String platform) {
+        return switch (platform) {
+            case "douyin" -> R.drawable.ic_douyin;
+            case "bili" -> R.drawable.ic_bili;
+            case "xhs" -> R.drawable.ic_xhs;
+            default -> R.drawable.ic_globe;
+        };
+    }
+
     static int accentIndex(Context c) {
         int index = c.getSharedPreferences("pocket", Context.MODE_PRIVATE).getInt(ACCENT, BLACK_ACCENT);
         return index >= 0 && index < COLORS.length ? index : BLACK_ACCENT;
@@ -193,10 +202,18 @@ final class Ui {
         return b;
     }
 
+    // An inset hairline remains visible even when a parent clips an elevation shadow.
+    static GradientDrawable floatingShape(Context c,int fill) {
+        var surface = shape(fill,32,c);
+        int edge = dark(c) ? 0x26ffffff : 0x13000000;
+        surface.setStroke(Math.max(1,dp(c,.6f)),edge);
+        return surface;
+    }
+
     static void floatingSurface(View v) {
         Context c = v.getContext();
-        v.setBackground(shape(cardColor(c),32,c));
-        v.setElevation(dp(c,8));
+        v.setBackground(floatingShape(c,cardColor(c)));
+        v.setElevation(dp(c,6));
         v.setOutlineSpotShadowColor(0x39000000);
         v.setOutlineAmbientShadowColor(0x24000000);
     }

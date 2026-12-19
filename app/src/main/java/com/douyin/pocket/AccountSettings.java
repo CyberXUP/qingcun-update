@@ -130,8 +130,8 @@ final class AccountSettings {
             monogram.setGravity(Gravity.CENTER);
             avatar.addView(monogram,-1,-1);
             person = new ImageView(host);
-            person.setImageResource(R.drawable.ic_account);
-            person.setColorFilter(Ui.muted(host));
+            person.setImageResource(Ui.platformIcon(platform));
+            person.setColorFilter(Ui.ink(host));
             avatar.addView(person,new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.CENTER));
             portrait = new ImageView(host);
             portrait.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -173,13 +173,11 @@ final class AccountSettings {
 
         void actions() {
             if (sessions.clearing(platform)) return;
-            String[] labels = sessions.state(platform).loggedIn()
-                    ? new String[]{"切换账号","退出账号"}
-                    : new String[]{"登录 / 验证","切换账号","退出账号"};
-            page.accountActions(more,labels,i -> {
-                if (labels[i].equals("登录 / 验证")) login(platform);
-                else confirmChange(platform,labels[i].equals("切换账号"));
-            });
+            var change = new SettingsUi.Action(R.drawable.ic_switch,"切换账号",() -> confirmChange(platform,true));
+            var logout = new SettingsUi.Action(R.drawable.ic_logout,"退出账号",() -> confirmChange(platform,false));
+            if (sessions.state(platform).loggedIn()) page.accountActions(more,change,logout);
+            else page.accountActions(more,new SettingsUi.Action(R.drawable.ic_account,"登录 / 验证",() -> login(platform)),
+                    change,logout);
         }
 
         void clearAvatar() {

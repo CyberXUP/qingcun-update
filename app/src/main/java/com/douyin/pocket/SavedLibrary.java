@@ -1,5 +1,6 @@
 package com.douyin.pocket;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
@@ -22,10 +23,18 @@ final class SavedLibrary extends UiMotion.PageDialog {
     private final Activity host;
     private final PocketApp app;
     private final LinearLayout header, tabs, footer;
-    private final GridView grid;
+    private final LibraryGrid grid;
     private final EditText search;
-    private final TextView empty;
+    private final LibraryEmptyState empty;
+    private boolean loaded;
     private final View searchBox;
+    private final LibrarySelection.SelectAllButton selectAll;
+    private final LinearLayout selectionPill;
+    private final ImageButton removeButton;
+    private final ValueAnimator expansion = new ValueAnimator();
+    private float expanded;
+    private final TextView shareButton;
+    private boolean toolbarShown, filesShown;
     private final Set<Uri> selected = new LinkedHashSet<>();
     private final List<Item> visible = new ArrayList<>();
     private final Tiles tiles = new Tiles();
@@ -61,7 +70,7 @@ final class SavedLibrary extends UiMotion.PageDialog {
         // Tile transitions draw into their scene root's overlay. Keep it below the search bar.
         var content = new FrameLayout(host);
         area.addView(content,-1,-1);
-        grid = new GridView(host);
+        grid = new LibraryGrid(host,new HistorySelection());
         grid.setNumColumns(mosaic ? 2 : 1);
         grid.setHorizontalSpacing(dp(16));
         grid.setVerticalSpacing(dp(16));
@@ -73,38 +82,14 @@ final class SavedLibrary extends UiMotion.PageDialog {
         grid.setSelector(android.R.color.transparent);
         grid.setAdapter(tiles);
         grid.setOnItemClickListener((p,v,i,id) -> {
+            if (i < 0 || i >= visible.size()) return;
             Item item = visible.get(i);
             if (!selecting) { SavedMedia.open(host,item.uri); return; }
             if (!selected.add(item.uri)) selected.remove(item.uri);
-            drawBars();
-            tiles.notifyDataSetChanged();
-        });
-        grid.setOnItemLongClickListener((p,v,i,id) -> {
-            if (selecting) return false;
-            var item = visible.get(i);
-            int request = ++menuRequest;
-            reader.execute(() -> {
-                boolean available = SavedMedia.available(app,item.uri);
-                host.runOnUiThread(() -> {
-                    if (request != menuRequest || !isShowing() || selecting || !v.isAttachedToWindow()
-                            || !(v.getTag() instanceof TileState state) || !state.item.equals(item)) return;
-                    var one = Set.of(item.uri);
-                    var menu = actions.menu();
-                    if (available) {
-                        actions.option(menu,"打开",() -> SavedMedia.open(host,item.uri));
-                        actions.option(menu,"保存副本",() -> export(one));
-                        actions.option(menu,"分享",() -> share(one));
-                    } else actions.option(menu,"重新下载",() -> redownload(item));
-                    actions.option(menu,"选择",() -> { selected.add(item.uri); select(true); });
-                    actions.option(menu,"从最近保存中移除",() -> confirm(one));
-                    showMenu(v,menu);
-                });
-            });
-            return true;
+            showSelection();
         });
         content.addView(grid,-1,-1);
-        empty = Ui.text(host,"",15,Ui.muted(host));
-        empty.setGravity(Gravity.CENTER);
+        empty = new LibraryEmptyState(host);
         content.addView(empty,-1,-1);
         grid.setEmptyView(empty);
         root.addView(area,new LinearLayout.LayoutParams(-1,0,1));
@@ -141,6 +126,47 @@ final class SavedLibrary extends UiMotion.PageDialog {
         footer = Ui.row(host);
         footer.setVisibility(View.GONE);
         footer.setClipChildren(false);
+        footer.setClipToPadding(false);
+        selectionPill = Ui.row(host);
+        selectionPill.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        Ui.floatingSurface(selectionPill);
+        selectionPill.setClipToOutline(true);
+        footer.addView(selectionPill,dp(48),dp(48));
+        selectAll = new LibrarySelection.SelectAllButton(host,this::toggleAll,false);
+        selectionPill.addView(selectAll,dp(48),dp(48));
+        removeButton = Ui.iconAction(host,R.drawable.ic_clear_link,"移除记录",() -> {
+            if (selecting && !selected.isEmpty()) confirm(Set.copyOf(selected));
+        });
+        selectionPill.addView(removeButton,dp(48),dp(48));
+        footer.addView(new View(host),new LinearLayout.LayoutParams(0,1,1));
+        shareButton = Ui.heading(host,"分享",16);
+        shareButton.setGravity(Gravity.CENTER);
+        shareButton.setSingleLine(true);
+        shareButton.setContentDescription("分享");
+        var glyph = host.getDrawable(R.drawable.ic_share_out).mutate();
+        glyph.setTint(Ui.ink(host));
+        shareButton.setCompoundDrawablesRelativeWithIntrinsicBounds(glyph,null,null,null);
+        shareButton.setCompoundDrawablePadding(dp(10));
+        shareButton.setPadding(dp(20),0,dp(20),0);
+        Ui.floatingSurface(shareButton);
+        UiMotion.press(shareButton,.97f);
+        shareButton.setOnClickListener(v -> {
+            if (selecting) share(new LinkedHashSet<>(selected));
+        });
+        footer.addView(shareButton,-2,dp(48));
+        expansion.setInterpolator(new android.view.animation.PathInterpolator(.26f,.06f,.2f,1f));
+        expansion.addUpdateListener(anim -> drawExpansion((float)anim.getAnimatedValue()));
+        drawExpansion(0);
+        footer.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            // Keep both groups apart when narrow screens or large fonts don't fit the label.
+            boolean compact = r-l < dp(96+12+72) + shareButton.getPaint().measureText("分享");
+            if (compact != (shareButton.length()==0)) {
+                shareButton.setText(compact ? "" : "分享");
+                int pad = dp(compact ? 13 : 20);
+                shareButton.setPadding(pad,0,pad,0);
+                shareButton.setCompoundDrawablePadding(compact ? 0 : dp(10));
+            }
+        });
         var actions = new FrameLayout.LayoutParams(-1,dp(48),Gravity.BOTTOM);
         actions.setMargins(dp(12),0,dp(12),dp(16));
         area.addView(footer,actions);
@@ -148,6 +174,45 @@ final class SavedLibrary extends UiMotion.PageDialog {
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::back);
+    }
+
+    private final class HistorySelection implements LibraryGrid.Selection {
+        public boolean enabled(int i) { return true; }
+        public boolean selected(int i) { return selected.contains(visible.get(i).uri); }
+        public boolean setSelected(int i,boolean add) {
+            var uri = visible.get(i).uri;
+            return add ? selected.add(uri) : selected.remove(uri);
+        }
+        public void begin() { if (!selecting) select(true); }
+        public void changed() { showSelection(); }
+        public void longPress(View cell,int i) {
+            if (selecting) {
+                setSelected(i,!selected(i));
+                changed();
+            } else showActions(cell,i);
+        }
+    }
+
+    private void showActions(View v,int i) {
+        var item = visible.get(i);
+        int request = ++menuRequest;
+        reader.execute(() -> {
+            boolean available = SavedMedia.available(app,item.uri);
+            host.runOnUiThread(() -> {
+                if (request != menuRequest || !isShowing() || selecting || !v.isAttachedToWindow()
+                        || !(v.getTag() instanceof TileState state) || !state.item.equals(item)) return;
+                var one = Set.of(item.uri);
+                var menu = actions.menu();
+                if (available) {
+                    actions.option(menu,R.drawable.ic_open,"打开",() -> SavedMedia.open(host,item.uri));
+                    actions.option(menu,R.drawable.ic_export_copy,"再次保存",() -> export(one));
+                    actions.option(menu,R.drawable.ic_share_out,"分享",() -> share(one));
+                } else actions.option(menu,R.drawable.ic_refresh,"重新下载",() -> redownload(item));
+                actions.option(menu,R.drawable.ic_select,"选择",() -> { selected.add(item.uri); select(true); });
+                actions.option(menu,R.drawable.ic_clear_link,"从最近保存中移除",() -> confirm(one));
+                showMenu(v,menu);
+            });
+        });
     }
 
     private void redownload(Item item) {
@@ -167,6 +232,10 @@ final class SavedLibrary extends UiMotion.PageDialog {
     }
 
     @Override public void dismiss() {
+        grid.endStroke();
+        expansion.cancel();
+        filesShown = false;
+        drawExpansion(0);
         generation++;
         menuRequest++;
         snapshot = null;
@@ -190,7 +259,7 @@ final class SavedLibrary extends UiMotion.PageDialog {
         if (data.equals(snapshot)) return;
         snapshot = data;
         int ticket = ++generation;
-        empty.setText("正在读取保存记录…");
+        if (!loaded) empty.loading("正在读取保存记录…");
         reader.execute(() -> {
             var result = new ArrayList<Item>();
             var seen = new HashSet<String>();
@@ -224,13 +293,15 @@ final class SavedLibrary extends UiMotion.PageDialog {
             } catch (org.json.JSONException ignored) {}
             host.runOnUiThread(() -> {
                 if (ticket != generation || !isShowing()) return;
+                loaded = true;
                 items = result;
-                filter();
+                if (!grid.deferWhileHeld(this::filter)) filter();
             });
         });
     }
 
     private void filter() {
+        grid.endStroke();
         menuRequest++;
         String q = search.getText().toString().strip().toLowerCase(Locale.ROOT);
         List<Item> before = List.copyOf(visible);
@@ -241,42 +312,69 @@ final class SavedLibrary extends UiMotion.PageDialog {
         }
         if (!newest) Collections.reverse(visible);
         selected.retainAll(visible.stream().map(Item::uri).collect(java.util.stream.Collectors.toList()));
-        String message = !q.isEmpty() || !platform.isEmpty() ? "没有找到匹配的内容" :
-                pictures ? "还没有保存图片" : "还没有保存视频";
         if (!before.equals(visible)) {
             if (before.isEmpty() || visible.isEmpty())
                 UiMotion.change((ViewGroup)grid.getParent(),null,grid,empty);
             else UiMotion.change((ViewGroup)grid.getParent(),Tile.class);
-        } else if (visible.isEmpty() && !message.contentEquals(empty.getText()) && UiMotion.canAnimate(empty)) {
-            UiMotion.enter(empty,4);
         }
-        empty.setText(message);
+        if (visible.isEmpty() && loaded) {
+            String type = pictures ? "图片" : "视频";
+            if (!q.isEmpty() || !platform.isEmpty()) empty.noMatches(!q.isEmpty(),type);
+            else empty.show(pictures ? R.drawable.ic_image : R.drawable.ic_video,
+                    "还没有保存"+type,"通过轻存保存的"+type+"会显示在这里。");
+        }
         drawBars();
         tiles.notifyDataSetChanged();
         grid.setSelection(0);
     }
 
     private void select(boolean enabled) {
+        if (!enabled) grid.endStroke();
+        menuRequest++;
         selecting = enabled;
-        UiMotion.change((ViewGroup)grid.getParent(),SelectionMark.class);
         UiMotion.enter(header,0);
         if (!enabled) selected.clear();
         else host.getSystemService(android.view.inputmethod.InputMethodManager.class)
                 .hideSoftInputFromWindow(search.getWindowToken(),0);
         drawBars();
-        tiles.notifyDataSetChanged();
+        showSelection(true);
+    }
+
+    private void toggleAll() {
+        if (!selecting || visible.isEmpty()) return;
+        boolean clear = selected.size() == visible.size();
+        selected.clear();
+        if (!clear) for (var item : visible) selected.add(item.uri);
+        showSelection(true);
+    }
+
+    private String title() {
+        return selecting ? selected.isEmpty() ? "选择项目" : "已选择 "+selected.size()+" 项" : "最近保存";
+    }
+
+    // Update just the marks while dragging. Recreating the tiles would reload thumbnails.
+    private void showSelection() { showSelection(false); }
+
+    private void showSelection(boolean stagger) {
+        updateActions();
+        if (header.getChildAt(1) instanceof TextView label && !title().contentEquals(label.getText())) {
+            label.setText(title());
+            if (!grid.holding()) UiMotion.enter(label,3);
+        }
+        for (int i=0; i<grid.getChildCount(); i++) {
+            if (grid.getChildAt(i) instanceof Tile tile && tile.getTag() instanceof TileState state)
+                tile.mark(state.item,true,stagger ? LibrarySelection.delay(i) : 0);
+        }
     }
 
     private void drawBars() {
         header.removeAllViews();
         tabs.removeAllViews();
-        boolean wasShowing = footer.getVisibility()==View.VISIBLE;
         var back = Ui.iconAction(host,R.drawable.ic_back,"返回",this::back);
         Ui.floatingSurface(back);
         back.setVisibility(selecting ? View.INVISIBLE : View.VISIBLE);
         header.addView(back);
-        String title = selecting ? selected.isEmpty() ? "选择项目" : "已选择 "+selected.size()+" 项" : "最近保存";
-        var label = Ui.heading(host,title,16);
+        var label = Ui.heading(host,title(),16);
         label.setGravity(Gravity.CENTER);
         label.setAccessibilityHeading(true);
         header.addView(label,new LinearLayout.LayoutParams(0,-2,1));
@@ -285,23 +383,24 @@ final class SavedLibrary extends UiMotion.PageDialog {
         Ui.floatingSurface(more);
         if (!selecting) more.setOnClickListener(v -> {
             var menu = actions.menu();
-            actions.option(menu,mosaic ? "以列表形式查看" : "以网格形式查看",() -> {
+            actions.option(menu,mosaic ? R.drawable.ic_rows : R.drawable.ic_tiles,
+                    mosaic ? "以列表形式查看" : "以网格形式查看",() -> {
                 mosaic = !mosaic;
                 UiMotion.enter(grid,6);
                 app.prefs().edit().putBoolean("library_grid",mosaic).apply();
                 filter();
             });
-            actions.option(menu,platform.isEmpty() ? "筛选" : "筛选 · "+platform,() -> {
+            actions.option(menu,R.drawable.ic_filter,platform.isEmpty() ? "筛选" : "筛选 · "+platform,() -> {
                 var filters = actions.menu();
-                actions.option(filters,"全部平台",() -> { platform=""; filter(); });
+                actions.option(filters,R.drawable.ic_sites,"全部平台",platform.isEmpty(),() -> { platform=""; filter(); });
                 for (String key : LoginSessions.PLATFORMS) {
                     String name = LoginSessions.name(key);
-                    actions.option(filters,name,() -> { platform=name; filter(); });
+                    actions.option(filters,Ui.platformIcon(key),name,platform.equals(name),() -> { platform=name; filter(); });
                 }
-                actions.option(filters,newest ? "最早保存优先" : "最近保存优先",() -> { newest=!newest; filter(); });
+                actions.option(filters,R.drawable.ic_history,newest ? "最早保存优先" : "最近保存优先",() -> { newest=!newest; filter(); });
                 showMenu(v,filters);
             });
-            actions.option(menu,"选择",() -> select(true));
+            actions.option(menu,R.drawable.ic_select,"选择",() -> select(true));
             showMenu(v,menu);
         });
         header.addView(more);
@@ -322,35 +421,53 @@ final class SavedLibrary extends UiMotion.PageDialog {
         }
         int columns = mosaic ? 2 : 1;
         if (grid.getNumColumns() != columns) grid.setNumColumns(columns);
-        boolean show = selecting && !selected.isEmpty();
-        if ((searchBox.getVisibility()==View.VISIBLE) == selecting || show != wasShowing)
-            UiMotion.change((ViewGroup)searchBox.getParent(),null,searchBox,footer);
-        searchBox.setVisibility(selecting ? View.GONE : View.VISIBLE);
-        if (show == wasShowing) return;
-        if (!show) {
-            footer.setVisibility(View.GONE);
-            return;
+        updateActions();
+    }
+
+    private void updateActions() {
+        if (toolbarShown != selecting) {
+            toolbarShown = selecting;
+            LibrarySelection.swapBar(searchBox,!selecting);
+            LibrarySelection.swapBar(footer,selecting);
         }
-        footer.removeAllViews();
-        footer.setVisibility(View.VISIBLE);
-        var remove = Ui.iconAction(host,R.drawable.ic_clear_link,"移除记录",() -> confirm(Set.copyOf(selected)));
-        var copy = Ui.iconAction(host,R.drawable.ic_export_copy,"保存副本",() -> export(Set.copyOf(selected)));
-        footer.addView(Ui.pairedActions(remove,copy));
-        footer.addView(new View(host),new LinearLayout.LayoutParams(0,1,1));
-        var share = Ui.heading(host,"分享",16);
-        share.setGravity(Gravity.CENTER);
-        share.setSingleLine(true);
-        share.setMinWidth(dp(106));
-        var glyph = host.getDrawable(R.drawable.ic_share_out).mutate();
-        glyph.setTint(Ui.ink(host));
-        share.setCompoundDrawablesRelativeWithIntrinsicBounds(glyph,null,null,null);
-        share.setCompoundDrawablePadding(dp(10));
-        share.setPadding(dp(20),0,dp(20),0);
-        Ui.floatingSurface(share);
-        share.setBackground(Ui.shape(Ui.cardColor(host),24,host));
-        UiMotion.press(share,.97f);
-        share.setOnClickListener(v -> share(new LinkedHashSet<>(selected)));
-        footer.addView(share,-2,dp(48));
+        boolean show = selecting && !selected.isEmpty();
+        if (filesShown != show) {
+            filesShown = show;
+            expansion.cancel();
+            float target = show ? 1f : 0f;
+            if (UiMotion.canAnimate((View)footer.getParent()) && expanded != target) {
+                // Reverse from the displayed width when taps or drag selection change direction.
+                expansion.setFloatValues(expanded,target);
+                expansion.setDuration(Math.max(90,Math.round((show ? 320 : 265)*Math.abs(target-expanded))));
+                expansion.start();
+            } else drawExpansion(target);
+        }
+        boolean full = !visible.isEmpty() && selected.size()==visible.size();
+        String hint = full ? "取消全选" : "全选";
+        selectAll.setContentDescription(hint);
+        selectAll.setTooltipText(hint);
+        UiMotion.enabled(selectAll,!visible.isEmpty(),.55f);
+        selectAll.showFull(full);
+    }
+
+    private void drawExpansion(float value) {
+        expanded = value;
+        // Keep the left control at its natural size and reveal its neighbour under one outline.
+        var params = selectionPill.getLayoutParams();
+        int width = dp(48) + Math.round(dp(48)*value);
+        if (params.width != width) {
+            params.width = width;
+            selectionPill.setLayoutParams(params);
+        }
+        float reveal = Math.max(0,(value-.46f)/.54f);
+        removeButton.setVisibility(reveal > 0 ? View.VISIBLE : View.INVISIBLE);
+        removeButton.setAlpha(reveal);
+        removeButton.setTranslationX(-dp(8)*(1-reveal));
+        removeButton.setEnabled(filesShown && value >= .9f);
+        shareButton.setVisibility(value > 0 ? View.VISIBLE : View.INVISIBLE);
+        shareButton.setAlpha(value);
+        shareButton.setTranslationY(dp(12)*(1-value));
+        shareButton.setEnabled(filesShown && value >= .9f);
     }
 
     private void showMenu(View anchor,LinearLayout box) {
@@ -457,18 +574,22 @@ final class SavedLibrary extends UiMotion.PageDialog {
         return true;
     }
 
-    private record TileState(Item item,boolean grid,boolean choosing,boolean chosen,int width) {
-        boolean matches(Item current,boolean mosaic,boolean selecting,boolean checked,int size) {
-            return current.equals(item) && grid==mosaic && choosing==selecting && chosen==checked && size==width;
+    private record TileState(Item item,boolean grid,int width) {
+        boolean matches(Item current,boolean mosaic,int size) {
+            return current.equals(item) && grid==mosaic && size==width;
         }
     }
 
-    private final class Tile extends FrameLayout {
-        Tile() { super(SavedLibrary.this.host); }
-    }
+    private final class Tile extends LibrarySelection.Tile {
+        View labels;
+        Tile() { super(SavedLibrary.this.host,SavedLibrary.this.mosaic); }
 
-    private final class SelectionMark extends ImageView {
-        SelectionMark() { super(SavedLibrary.this.host); }
+        void mark(Item item,boolean animate,int delay) {
+            boolean chosen = selecting && selected.contains(item.uri);
+            if (!setChoice(selecting,chosen,animate,delay)) return;
+            if (labels != null) labels.setPadding(dp(14),dp(6),dp(selecting ? 42 : 4),dp(6));
+            setContentDescription(item.title+(chosen ? "，已选择" : ""));
+        }
     }
 
     private final class Tiles extends BaseAdapter {
@@ -477,14 +598,14 @@ final class SavedLibrary extends UiMotion.PageDialog {
         public long getItemId(int i) { return i; }
         public View getView(int i,View old,ViewGroup parent) {
             var item = getItem(i);
-            if (old != null && old.getTag() instanceof TileState state && state.matches(item, mosaic,
-                    selecting, selected.contains(item.uri), grid.getWidth())) return old;
+            if (old instanceof Tile tile && old.getTag() instanceof TileState state
+                    && state.matches(item,mosaic,grid.getWidth())) {
+                tile.mark(item,tile.isAttachedToWindow(),0);
+                return tile;
+            }
             var cell = new Tile();
             cell.setTransitionName("file:"+item.uri.hashCode());
-            UiMotion.press(cell,.975f);
-            cell.setTag(new TileState(item,mosaic,selecting,selected.contains(item.uri),grid.getWidth()));
-            boolean chosen = selected.contains(item.uri);
-            cell.setContentDescription(item.title+(chosen ? "，已选择" : ""));
+            cell.setTag(new TileState(item,mosaic,grid.getWidth()));
             var row = Ui.row(host);
             var cover = new ImageView(host);
             cover.setBackground(Ui.shape(Ui.soft(host),mosaic ? 24 : 13,host));
@@ -494,7 +615,7 @@ final class SavedLibrary extends UiMotion.PageDialog {
             row.addView(cover,mosaic ? -1 : side,side);
             if (!mosaic) {
                 var labels = Ui.column(host);
-                labels.setPadding(dp(14),dp(6),dp(selecting ? 38 : 4),dp(6));
+                cell.labels = labels;
                 var title = Ui.heading(host,item.title,15);
                 title.setMaxLines(2);
                 title.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -515,27 +636,8 @@ final class SavedLibrary extends UiMotion.PageDialog {
                 cell.addView(play,lp);
             }
             SavedMedia.thumbnail(cover,item.uri,item.image,play);
-            if (selecting) {
-                var mark = new SelectionMark();
-                int accent = Ui.accent(host);
-                if (chosen) {
-                    mark.setImageResource(R.drawable.ic_checked);
-                    mark.setImageTintList(android.content.res.ColorStateList.valueOf(
-                            Ui.onAccent(accent)));
-                }
-                mark.setBackground(chosen ? Ui.shape(accent,12,host) :
-                        Ui.outline(0xffe9e9e9,0xffbcbcbc,12,host));
-                var lp = new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.END|(mosaic ? Gravity.TOP : Gravity.CENTER_VERTICAL));
-                lp.setMarginEnd(dp(16)); lp.topMargin = mosaic ? dp(16) : 0;
-                cell.addView(mark,lp);
-                if (old != null && old.getTag() instanceof TileState prev && prev.item().uri().equals(item.uri)
-                        && prev.choosing() && prev.chosen() != chosen) UiMotion.pop(mark);
-                if (chosen && mosaic) {
-                    var border = Ui.shape(0,24,host);
-                    border.setStroke(dp(2),accent);
-                    cell.setForeground(border);
-                }
-            }
+            cell.finishContent();
+            cell.mark(item,false,0);
             return cell;
         }
     }

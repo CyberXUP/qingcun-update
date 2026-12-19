@@ -35,7 +35,7 @@ final class MediaPicker {
                     .mapToObj(edge -> edge>0 ? edge+"p" : "平台默认").toArray(String[]::new);
             var group = Ui.column(c);
             var menu = new SettingsUi(c,group);
-            var row = menu.choice(group,"画质",labels,choice,null,i -> {
+            var row = menu.choice(group,"画质",labels,choice,SettingsUi.Style.QUALITY,i -> {
                 choice=i;
                 if (changed!=null) changed.run();
             });

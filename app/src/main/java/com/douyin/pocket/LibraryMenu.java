@@ -28,20 +28,22 @@ final class LibraryMenu {
         return box;
     }
 
-    TextView option(LinearLayout box,String title,Runnable action) {
+    TextView option(LinearLayout box,int icon,String title,Runnable action) {
+        return option(box,icon,title,false,action);
+    }
+
+    TextView option(LinearLayout box,int icon,String title,boolean checked,Runnable action) {
         var row = Ui.text(host,title,15,Ui.ink(host));
-        row.setPadding(dp(20),dp(12),dp(18),dp(12));
-        int icon = title.startsWith("以列表") ? R.drawable.ic_rows : title.startsWith("以网格") ? R.drawable.ic_tiles :
-                title.startsWith("筛选") ? R.drawable.ic_filter : title.equals("选择") ? R.drawable.ic_select :
-                title.equals("分享") ? R.drawable.ic_share_out : title.startsWith("从最近") ? R.drawable.ic_clear_link :
-                (title.equals("重新下载") || title.equals("刷新")) ? R.drawable.ic_refresh :
-                title.equals("保存副本") ? R.drawable.ic_export_copy : 0;
-        if (icon != 0) {
-            var glyph = host.getDrawable(icon).mutate();
-            glyph.setTint(title.startsWith("从最近") ? 0xffd43d39 : Ui.ink(host));
-            row.setCompoundDrawablesRelativeWithIntrinsicBounds(glyph,null,null,null);
-            row.setCompoundDrawablePadding(dp(16));
-        }
+        row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(48));
+        row.setPaddingRelative(dp(20),dp(10),dp(18),dp(10));
+        var glyph = host.getDrawable(icon).mutate();
+        glyph.setTint(icon == R.drawable.ic_clear_link ? 0xffd43d39 : Ui.ink(host));
+        var check = checked ? host.getDrawable(R.drawable.ic_checked).mutate() : null;
+        if (check != null) check.setTint(Ui.accent(host));
+        row.setSelected(checked);
+        row.setCompoundDrawablesRelativeWithIntrinsicBounds(glyph,null,check,null);
+        row.setCompoundDrawablePadding(dp(14));
         UiMotion.press(row,.975f);
         row.setOnClickListener(v -> { popup.dismiss(); action.run(); });
         box.addView(row,-1,-2);

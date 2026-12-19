@@ -6,7 +6,6 @@ import android.net.Uri;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -28,14 +27,17 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     private final View arrow;
     private final EditText search;
     private final Button download;
-    private final SelectAllButton selectAll;
+    private final LibrarySelection.SelectAllButton selectAll;
     private final FavoriteDownloads transfers;
     private android.app.Dialog confirmation;
     private boolean checkingSaved;
     private final Runnable transferChange = this::transferChanged;
-    private final ProgressBar spinner;
-    private final GridView grid;
+    private final FavoritePull pull;
+    private final LibraryEmptyState empty;
+    private boolean manualQueued;
+    private final LibraryGrid grid;
     private final Tiles tiles = new Tiles();
+    private final Reflow reflow = new Reflow();
     private final List<Favorites.Video> items = new ArrayList<>(), visible = new ArrayList<>();
     private final LinkedHashMap<String,ShareLink> selected = new LinkedHashMap<>();
     private List<Favorites.Folder> folders = List.of();
@@ -43,9 +45,13 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     private Future<?> job;
     private FavoriteSource source;
     private final LibraryMenu actions;
-    private static final String[] FILTERS = {"全部视频","未下载","下载中","已下载"};
+    private record Filter(String label,int icon) {}
+    private static final Filter[] FILTERS = {
+            new Filter("全部视频",R.drawable.ic_video), new Filter("未下载",R.drawable.ic_download),
+            new Filter("下载中",R.drawable.ic_pending_download), new Filter("已下载",R.drawable.ic_select)
+    };
     private int filterMode;
-    private boolean hasSnapshot;
+    private boolean hasSnapshot, partialSnapshot;
     private final Runnable refilter = () -> { if (isShowing() && filterMode != 0) filter(false); };
     private String platform;
     private int ticket, index, accountRevision;
@@ -106,7 +112,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
 
         var area = new FrameLayout(host);
         root.addView(area,new LinearLayout.LayoutParams(-1,0,1));
-        grid = new GridView(host);
+        grid = new LibraryGrid(host,new FavoriteSelection());
         grid.setNumColumns(2);
         grid.setHorizontalSpacing(dp(16));
         grid.setVerticalSpacing(dp(16));
@@ -131,20 +137,11 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
                 catch (android.content.ActivityNotFoundException e) { toast("没有可打开视频的应用"); }
             }
         });
-        grid.setOnItemLongClickListener((parent,cell,i,id) -> {
-            if (i >= 0 && i < visible.size() && (!selecting || transfers.active(visible.get(i).link())))
-                showActions(cell,visible.get(i));
-            return true;
-        });
-        spinner = new ProgressBar(host);
-        spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(Ui.ink(host)));
-        spinner.setVisibility(View.GONE);
+        empty = new LibraryEmptyState(host);
         message = Ui.column(host);
         message.setGravity(Gravity.CENTER);
-        var pull = new PullArea();
-        pull.addView(grid,-1,-1);
-        pull.addView(message,-1,-1);
-        pull.addView(spinner,new FrameLayout.LayoutParams(dp(28),dp(28),Gravity.TOP|Gravity.CENTER_HORIZONTAL));
+        pull = new FavoritePull(grid,message,
+                () -> !selecting && !loginPending && !app.sessions.clearing(platform),this::refresh);
         area.addView(pull,-1,-1);
         searchBox = Ui.row(host);
         Ui.floatingSurface(searchBox);
@@ -175,7 +172,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         footer = Ui.row(host);
         footer.setClipChildren(false);
         footer.setVisibility(View.GONE);
-        selectAll = new SelectAllButton();
+        selectAll = new LibrarySelection.SelectAllButton(host,this::toggleAll);
         footer.addView(selectAll,dp(48),dp(48));
         footer.addView(new View(host),new LinearLayout.LayoutParams(0,1,1));
         download = Ui.action(host,"下载",true,this::submit);
@@ -257,41 +254,35 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         }
     }
 
-    @Override public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && isShowing()) {
-            transfers.recheckFiles();
-            if (filterMode != 0) grid.postOnAnimation(refilter);
-            if (selecting) reconcileSelection();
-            updateBadges();
-        }
-    }
-
     private void showActions(View cell,Favorites.Video video) {
         hideKeyboard();
         var link = video.link();
         int version = ticket;
+        var box = actions.menu();
         if (transfers.active(link)) {
             var task = transfers.task(link);
             if (task != null && task.userCancelled) return;
-            String[] options = task == null ? new String[]{"查看下载任务"} : new String[]{"取消下载","查看下载任务"};
-            menu.videoActions(cell,options,i -> {
-                if (!isShowing() || version != ticket) return;
-                if (task == null || i == 1) { closePage(); return; }
-                if (transfers.task(link) == task && !task.userCancelled)
+            if (task != null) actions.option(box,R.drawable.ic_close,"取消下载",() -> {
+                if (isShowing() && version == ticket && transfers.task(link) == task && !task.userCancelled)
                     host.startService(new Intent(host,DownloadService.class).setAction("cancel").putExtra("task",task.id));
             });
-            return;
-        }
-        String first = transfers.state(link).retry() ? "重新下载" : "下载";
-        menu.videoActions(cell,new String[]{first,"选择"},i -> {
-            if (!isShowing() || version != ticket || transfers.active(link)) return;
-            if (i == 0) enqueue(List.of(link));
-            else {
+            actions.option(box,R.drawable.ic_rows,"查看下载任务",() -> {
+                if (isShowing() && version == ticket) closePage();
+            });
+        } else {
+            boolean retry = transfers.state(link).retry();
+            actions.option(box,retry ? R.drawable.ic_refresh : R.drawable.ic_download,
+                    retry ? "重新下载" : "下载",() -> {
+                if (!isShowing() || version != ticket || transfers.active(link)) return;
+                enqueue(List.of(link));
+            });
+            actions.option(box,R.drawable.ic_select,"选择",() -> {
+                if (!isShowing() || version != ticket || transfers.active(link)) return;
                 beginSelection();
                 toggle(video);
-            }
-        });
+            });
+        }
+        actions.showMenu(cell,box);
     }
 
     private void back() {
@@ -333,7 +324,6 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         tiles.notifyDataSetChanged();
         menu.close();
         if (app.sessions.clearing(platform)) {
-            spinner.setVisibility(View.GONE);
             message.removeAllViews();
             message.addView(Ui.text(host,"正在退出账号…",15,Ui.muted(host)));
             message.setVisibility(View.VISIBLE);
@@ -343,9 +333,20 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         sync(true);
     }
 
-    void returnFromLogin() {
+    void onHostResume() {
         if (!isShowing()) return;
-        if (!loginPending) { accountChanged(); return; }
+        if (!loginPending) {
+            // Activity resume covers external players and file managers. Local popup
+            // focus changes must not invalidate the download badges or filter.
+            accountChanged();
+            if (!app.sessions.clearing(platform)) {
+                transfers.recheckFiles();
+                if (filterMode != 0) grid.postOnAnimation(refilter);
+                if (selecting) reconcileSelection();
+                updateBadges();
+            }
+            return;
+        }
         loginPending = false;
         folders = List.of();
         index = 0;
@@ -355,6 +356,14 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     }
 
     private void stop() {
+        pull.reset();
+        reflow.clear();
+        grid.endStroke();
+        cancelSync();
+    }
+
+    private void cancelSync() {
+        manualQueued = false;
         ticket++;
         if (job != null) job.cancel(true);
         if (source != null) source.close();
@@ -391,8 +400,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             grid.setSelection(0);
             message.removeAllViews();
             message.setVisibility(View.GONE);
-            spinner.setVisibility(View.VISIBLE);
-            spinner.setAlpha(1);
+            pull.start();
             drawBars();
         }
         job = worker.submit(() -> {
@@ -406,14 +414,22 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     }
 
     private void refresh() {
-        if (busy) { toast("正在刷新收藏夹"); return; }
-        if (!hasSnapshot || failed && items.isEmpty()) { sync(true); return; }
+        if (busy) {
+            // A background probe may only check two pages. Coalesce manual requests
+            // into one full check, never run two sources for the same folder at once.
+            if (!pull.refreshing()) {
+                manualQueued = hasSnapshot && !more;
+                pull.start();
+            }
+            return;
+        }
+        if (!hasSnapshot) { sync(true); return; }
         status.setVisibility(View.GONE);
         failed = false;
         busy = true;
+        if (partialSnapshot && visible.isEmpty()) empty.loading("正在查找…");
         transfers.recheckFiles();
-        spinner.setAlpha(1);
-        spinner.setVisibility(View.VISIBLE);
+        pull.start();
         String wanted = folders.isEmpty() ? "" : folders.get(index).id();
         var store = app.sessions.favorites(platform);
         startSync(++ticket,store,wanted,store.cached(wanted),true);
@@ -454,6 +470,10 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
                     source = null;
                     busy = more = false;
                     display(result,true,false);
+                    if (manualQueued) {
+                        manualQueued = false;
+                        refresh();
+                    }
                     if (!saved) toast("已刷新，本次结果未能保存到本地");
                 });
             } catch (Exception e) { host.runOnUiThread(() -> problem(request,e)); }
@@ -463,12 +483,17 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     private void display(FavoriteStore.Snapshot snapshot,boolean complete,boolean cached) {
         boolean first = !hasSnapshot;
         boolean folderChanged = !folders.equals(snapshot.folders()) || index != snapshot.index();
-        if (folderChanged) menu.close();
-        if (!first && !folders.isEmpty() && !folders.get(index).id().equals(snapshot.id())) resetSelection();
+        if (folderChanged) {
+            menu.close();
+            actions.close();
+        }
+        boolean switched = !first && !folders.isEmpty() && !folders.get(index).id().equals(snapshot.id());
+        if (switched) resetSelection();
         folders = snapshot.folders();
         index = snapshot.index();
         hasSnapshot = true;
-        spinner.setVisibility(View.GONE);
+        if (!manualQueued && (first || complete)) pull.finish();
+        partialSnapshot = snapshot.pending() || (!cached && !complete);
         more = snapshot.pending() && !snapshot.resume().isEmpty();
         if (complete || cached || first) app.prefs().edit().putString("favorites_folder_"+platform,snapshot.id()).apply();
         if (complete) status.setVisibility(View.GONE);
@@ -479,7 +504,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         }
         items.clear();
         items.addAll(snapshot.videos());
-        filter(first);
+        filter(first || switched);
         if (first || folderChanged) drawBars();
         if (complete && !first) updateBadges();
         if (fillingSelection) fillSelection();
@@ -488,12 +513,18 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
 
     private void problem(int request,Exception error) {
         if (ticket != request || !isShowing()) return;
-        stop();
+        boolean retryManual = manualQueued && hasSnapshot && !(error instanceof Favorites.LoginRequired);
+        cancelSync();
+        if (retryManual) { refresh(); return; }
+        pull.finish();
         failed = true;
         fillingSelection = false;
-        spinner.setVisibility(View.GONE);
         boolean loggedOut = error instanceof Favorites.LoginRequired;
         if (loggedOut) {
+            actions.close();
+            menu.close();
+            grid.endStroke();
+            reflow.clear();
             app.sessions.forgetFavorites(platform);
             hasSnapshot = false;
             folders = List.of();
@@ -527,11 +558,15 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     }
 
     private void filter(boolean reset) {
+        if (!reset && grid.deferWhileHeld(() -> filter(false))) return;
+        if (reset) reflow.clear();
         String q = search.getText().toString().strip().toLowerCase(Locale.ROOT);
         var next = new ArrayList<Favorites.Video>();
         for (var item : items) if (item.matches(q) && matchesFilter(item.link())) next.add(item);
         boolean changed = !visible.equals(next);
         if (changed) {
+            grid.endStroke();
+            if (!reset) reflow.capture(next);
             int pos = grid.getFirstVisiblePosition();
             View top = grid.getChildAt(0);
             int y = top == null ? 0 : top.getTop();
@@ -546,7 +581,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             tiles.notifyDataSetChanged();
             if (!reset && pos > 0 && anchor instanceof Favorites.Video v) {
                 for (int i=0;i<visible.size();i++) {
-                    if (v.link().equals(visible.get(i).link())) {
+                    if (v.link().workKey().equals(visible.get(i).link().workKey())) {
                         if (i != pos) grid.setSelectionFromTop(i,y);
                         break;
                     }
@@ -554,15 +589,24 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             }
         }
         if (reset) grid.setSelection(0);
-        if (!failed || hasSnapshot) {
-            message.removeAllViews();
-            boolean empty = visible.isEmpty() && (hasSnapshot || !busy);
-            message.setVisibility(empty ? View.VISIBLE : View.GONE);
-            if (empty) {
-                String text = more ? "正在查找…" : q.isEmpty() && filterMode == 0
-                        ? "这个收藏夹还没有视频" : "没有找到匹配的视频";
-                message.addView(Ui.text(host,text,15,Ui.muted(host)));
+        if (hasSnapshot) {
+            boolean showEmpty = visible.isEmpty();
+            boolean entering = showEmpty && (message.getVisibility() != View.VISIBLE || empty.getParent() == null);
+            if (showEmpty) {
+                if (empty.getParent() == null) {
+                    message.removeAllViews();
+                    message.addView(empty,-1,-1);
+                }
+                if (partialSnapshot && busy) empty.loading("正在查找…");
+                else if (partialSnapshot && failed) empty.show(R.drawable.ic_refresh,"同步尚未完成","下拉重试，查看完整的收藏。");
+                else if (!q.isEmpty() || filterMode != 0) empty.noMatches(!q.isEmpty(),"视频");
+                else empty.show(R.drawable.ic_bookmark,"这个收藏夹还是空的",
+                        folders.isEmpty() || folders.get(index).id().isEmpty()
+                                ? "在"+LoginSessions.name(platform)+"收藏的视频会显示在这里。"
+                                : "添加到这个收藏夹的视频会显示在这里。");
             }
+            message.setVisibility(showEmpty ? View.VISIBLE : View.GONE);
+            if (entering) UiMotion.enter(empty,4);
         }
         updateActions();
     }
@@ -578,26 +622,20 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     private void showOptions(View anchor) {
         hideKeyboard();
         var box = actions.menu();
-        actions.option(box,"刷新",this::refresh);
-        actions.option(box,filterMode == 0 ? "筛选" : "筛选 · "+FILTERS[filterMode],() -> {
+        actions.option(box,R.drawable.ic_refresh,"刷新",this::refresh);
+        actions.option(box,R.drawable.ic_filter,filterMode == 0 ? "筛选" : "筛选 · "+FILTERS[filterMode].label(),() -> {
             var options = actions.menu();
             for (int i=0;i<FILTERS.length;i++) {
                 int mode = i;
-                var row = actions.option(options,FILTERS[i],() -> {
+                actions.option(options,FILTERS[i].icon(),FILTERS[i].label(),i == filterMode,() -> {
                     filterMode = mode;
                     filter(true);
                     UiMotion.enter(grid,4);
                 });
-                if (i == filterMode) {
-                    row.setSelected(true);
-                    var glyph = host.getDrawable(R.drawable.ic_select).mutate();
-                    glyph.setTint(Ui.ink(host));
-                    row.setCompoundDrawablesRelativeWithIntrinsicBounds(null,null,glyph,null);
-                }
             }
             actions.showMenu(anchor,options);
         });
-        var pick = actions.option(box,"选择",this::beginSelection);
+        var pick = actions.option(box,R.drawable.ic_select,"选择",this::beginSelection);
         pick.setEnabled(!visible.isEmpty());
         pick.setAlpha(pick.isEnabled() ? 1f : .45f);
         actions.showMenu(anchor,box);
@@ -611,26 +649,8 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         updateActions();
         for (int i=0; i<grid.getChildCount(); i++) {
             if (grid.getChildAt(i) instanceof Tile tile && tile.getTag() instanceof Favorites.Video video)
-                tile.selection(video,true,stagger ? Math.min(i,7)*19 : 0);
+                tile.selection(video,true,stagger ? LibrarySelection.delay(i) : 0);
         }
-    }
-
-    private void swapBar(View view,boolean show) {
-        view.animate().cancel();
-        if (!UiMotion.canAnimate((View)view.getParent())) {
-            view.setVisibility(show ? View.VISIBLE : View.GONE);
-            view.setTranslationY(0);
-            view.setAlpha(1);
-            return;
-        }
-        if (show && view.getVisibility() != View.VISIBLE) {
-            view.setTranslationY(dp(16));
-            view.setAlpha(0f);
-            view.setVisibility(View.VISIBLE);
-        }
-        view.animate().alpha(show ? 1f : 0f).translationY(show ? 0 : dp(14))
-                .setDuration(show ? 245 : 145).setInterpolator(EASE)
-                .withEndAction(() -> { if (!show) view.setVisibility(View.GONE); }).start();
     }
 
     private String selectionTitle() {
@@ -691,10 +711,8 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         }
         if (actionsVisible != selecting) {
             actionsVisible = selecting;
-            searchBox.setImportantForAccessibility(selecting ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
-            footer.setImportantForAccessibility(selecting ? View.IMPORTANT_FOR_ACCESSIBILITY_AUTO : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-            swapBar(searchBox,!selecting);
-            swapBar(footer,selecting);
+            LibrarySelection.swapBar(searchBox,!selecting);
+            LibrarySelection.swapBar(footer,selecting);
             updateSelection(selecting);
         } else updateActions();
     }
@@ -704,7 +722,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     private void updateActions() {
         if (header.getChildAt(1) instanceof TextView label && !selectionTitle().contentEquals(label.getText())) {
             label.setText(selectionTitle());
-            UiMotion.enter(label,3);
+            if (!grid.holding()) UiMotion.enter(label,3);
         }
         UiMotion.enabled(download,!selected.isEmpty() && !fillingSelection && !checkingSaved,.55f);
         int available = availableCount();
@@ -717,76 +735,31 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         selectAll.showFull(full || fillingSelection);
     }
 
-    /** Draw the four missing edges in the vector's viewport, keeping the check stationary. */
-    private final class SelectAllButton extends ImageButton {
-        private final android.graphics.Paint edge = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        private final android.animation.ValueAnimator motion = android.animation.ValueAnimator.ofFloat(0f,1f);
-        private float progress;
-
-        SelectAllButton() {
-            super(FavoriteLibrary.this.host);
-            setImageResource(R.drawable.ic_select_all);
-            setScaleType(ImageView.ScaleType.CENTER);
-            setPadding(0,0,0,0);
-            Ui.floatingSurface(this);
-            UiMotion.press(this);
-            edge.setStrokeCap(android.graphics.Paint.Cap.ROUND);
-            edge.setStrokeWidth(1.85f);
-            setInk(Ui.ink(host));
-            motion.setDuration(260);
-            motion.setInterpolator(new android.view.animation.PathInterpolator(.35f,0f,.2f,1f));
-            motion.addUpdateListener(a -> {
-                progress = (float)a.getAnimatedValue();
-                invalidate();
-            });
-            setOnClickListener(v -> toggleAll());
-        }
-
-        private void setInk(int color) {
-            edge.setColor(color);
-            setImageTintList(android.content.res.ColorStateList.valueOf(color));
-        }
-
-        void showFull(boolean full) {
-            if (isSelected() == full) return;
-            setSelected(full);
-            setBackground(Ui.shape(full ? Ui.accent(host) : Ui.cardColor(host),24,host));
-            setInk(full ? Ui.onAccent(Ui.accent(host)) : Ui.ink(host));
-            if (!selecting || !UiMotion.canAnimate(this)) {
-                settle();
-            } else if (motion.isStarted() || !full) {
-                motion.reverse();
-            } else {
-                motion.start();
+    private final class FavoriteSelection implements LibraryGrid.Selection {
+        private boolean warned;
+        public boolean enabled(int i) { return !transfers.active(visible.get(i).link()); }
+        public boolean selected(int i) { return selected.containsKey(visible.get(i).link().workKey()); }
+        public boolean setSelected(int i,boolean add) {
+            var link = visible.get(i).link();
+            String key = link.workKey();
+            if (!add) return selected.remove(key) != null;
+            if (selected.containsKey(key) || transfers.active(link)) return false;
+            if (selected.size() >= BatchDownloads.LIMIT) {
+                if (!warned) toast("一次最多下载 50 项");
+                warned = true;
+                return false;
             }
+            selected.put(key,link);
+            return true;
         }
-
-        private void settle() {
-            motion.cancel();
-            progress = isSelected() ? 1f : 0f;
-            invalidate();
+        public void begin() {
+            fillingSelection = warned = false;
+            beginSelection();
         }
-
-        @Override protected void onDetachedFromWindow() {
-            settle();
-            super.onDetachedFromWindow();
-        }
-
-        @Override protected void onDraw(android.graphics.Canvas canvas) {
-            super.onDraw(canvas);
-            if (progress <= 0f || getDrawable() == null) return;
-            int save = canvas.save();
-            canvas.concat(getImageMatrix());
-            var bounds = getDrawable().getBounds();
-            canvas.scale(bounds.width()/24f,bounds.height()/24f);
-            // Each 7-unit gap closes from both ends. Overlap the existing round caps slightly.
-            float reach = 3.5f * progress;
-            for (int i=0;i<4;i++) {
-                canvas.drawLine(8.25f,3.25f,8.5f+reach,3.25f,edge);
-                canvas.drawLine(15.75f,3.25f,15.5f-reach,3.25f,edge);
-                canvas.rotate(90,12,12);
-            }
-            canvas.restoreToCount(save);
+        public void changed() { updateSelection(false); }
+        public void longPress(View cell,int i) {
+            if (!selecting || !enabled(i)) showActions(cell,visible.get(i));
+            else toggle(visible.get(i));
         }
     }
 
@@ -798,6 +771,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         UiMotion.enter(header,5);
     }
     private void resetSelection() {
+        grid.endStroke();
         if (confirmation != null) confirmation.dismiss();
         selecting = fillingSelection = false;
         selected.clear();
@@ -903,6 +877,91 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         transferChanged();
     }
 
+    private record Place(float x,float y,float alpha,android.graphics.Bitmap image) {}
+
+    /** Match visible works across a GridView recycle pass, including interrupted moves. */
+    private final class Reflow implements android.view.ViewTreeObserver.OnPreDrawListener {
+        final java.util.Map<String,Place> before = new java.util.HashMap<>();
+        final List<View> leaving = new ArrayList<>();
+        private boolean pending;
+
+        void reset(View view) {
+            view.animate().cancel();
+            view.setTranslationX(0);
+            view.setTranslationY(0);
+            view.setAlpha(1);
+        }
+
+        void clear() {
+            if (pending) grid.getViewTreeObserver().removeOnPreDrawListener(this);
+            pending = false;
+            before.clear();
+            for (View view : leaving) {
+                view.animate().cancel();
+                grid.getOverlay().remove(view);
+            }
+            leaving.clear();
+            for (int i=0;i<grid.getChildCount();i++) reset(grid.getChildAt(i));
+        }
+
+        void capture(List<Favorites.Video> next) {
+            if (!UiMotion.canAnimate(grid)) return;
+            var remaining = new java.util.HashSet<String>();
+            for (var video : next) remaining.add(video.link().workKey());
+            var positions = new java.util.HashMap<String,Place>();
+            for (int i=0;i<grid.getChildCount();i++) {
+                if (!(grid.getChildAt(i) instanceof Tile tile) || !(tile.getTag() instanceof Favorites.Video v)) continue;
+                var bitmap = tile.cover.getDrawable() instanceof android.graphics.drawable.BitmapDrawable d ? d.getBitmap() : null;
+                positions.put(v.link().workKey(),new Place(tile.getX(),tile.getY(),tile.getAlpha(),bitmap));
+            }
+            clear();
+            before.putAll(positions);
+            for (var entry : before.entrySet()) {
+                var place = entry.getValue();
+                if (remaining.contains(entry.getKey()) || place.image() == null) continue;
+                var ghost = new ImageView(host);
+                ghost.setImageBitmap(place.image());
+                ghost.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                ghost.setBackground(Ui.shape(Ui.soft(host),24,host));
+                ghost.setClipToOutline(true);
+                int size = grid.getColumnWidth(), left = Math.round(place.x()), top = Math.round(place.y());
+                ghost.layout(left,top,left+size,top+size);
+                ghost.setAlpha(place.alpha());
+                grid.getOverlay().add(ghost);
+                leaving.add(ghost);
+                ghost.animate().alpha(0).scaleX(.86f).scaleY(.86f).setDuration(165)
+                        .setInterpolator(EASE).withEndAction(() -> {
+                            grid.getOverlay().remove(ghost);
+                            leaving.remove(ghost);
+                        }).start();
+            }
+            pending = true;
+            grid.getViewTreeObserver().addOnPreDrawListener(this);
+        }
+
+        @Override public boolean onPreDraw() {
+            grid.getViewTreeObserver().removeOnPreDrawListener(this);
+            pending = false;
+            for (int i=0;i<grid.getChildCount();i++) {
+                if (!(grid.getChildAt(i) instanceof Tile tile) || !(tile.getTag() instanceof Favorites.Video v)) continue;
+                var old = before.get(v.link().workKey());
+                reset(tile);
+                if (old == null || Math.abs(old.y()-tile.getTop()) > 2*tile.getHeight()+dp(32)) {
+                    tile.setAlpha(0);
+                    tile.setTranslationY(dp(14));
+                } else {
+                    tile.setTranslationX(old.x()-tile.getLeft());
+                    tile.setTranslationY(old.y()-tile.getTop());
+                    tile.setAlpha(old.alpha());
+                }
+                if (tile.getTranslationX()!=0 || tile.getTranslationY()!=0 || tile.getAlpha()!=1)
+                    tile.animate().translationX(0).translationY(0).alpha(1).setDuration(340).setInterpolator(EASE).start();
+            }
+            before.clear();
+            return true;
+        }
+    }
+
     private final class Tiles extends BaseAdapter {
         public int getCount() { return visible.size(); }
         public Favorites.Video getItem(int i) { return visible.get(i); }
@@ -914,50 +973,6 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             Tile tile = recycled instanceof Tile t ? t : new Tile();
             tile.bind(video,size);
             return tile;
-        }
-    }
-
-    /** The mark remains laid out throughout both directions of the transition. */
-    private final class ChoiceMark extends View {
-        final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        final android.graphics.Path tick = new android.graphics.Path();
-        final int accent = Ui.accent(host);
-        float fraction;
-
-        ChoiceMark() {
-            super(FavoriteLibrary.this.host);
-            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
-            paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
-        }
-
-        @Override protected void onDraw(android.graphics.Canvas canvas) {
-            canvas.scale(getWidth()/24f,getHeight()/24f);
-            paint.setStyle(android.graphics.Paint.Style.FILL);
-            paint.setColor(0xffeeeeee);
-            canvas.drawCircle(12,12,11.5f,paint);
-            paint.setStyle(android.graphics.Paint.Style.STROKE);
-            paint.setStrokeWidth(1);
-            paint.setColor(0xffbcbcbc);
-            canvas.drawCircle(12,12,11.5f,paint);
-            if (fraction <= 0) return;
-            paint.setStyle(android.graphics.Paint.Style.FILL);
-            paint.setColor(accent);
-            canvas.drawCircle(12,12,12f*Math.min(1,fraction*2f),paint);
-            float t = Math.max(0,(fraction-.28f)/.72f);
-            if (t == 0) return;
-            paint.setStyle(android.graphics.Paint.Style.STROKE);
-            paint.setColor(Ui.onAccent(accent));
-            paint.setStrokeWidth(1.7f);
-            tick.rewind();
-            tick.moveTo(6.8f,12.7f);
-            float first = Math.min(1,t*3);
-            tick.lineTo(6.8f+4*first,12.7f+4.1f*first);
-            if (t > 1f/3) {
-                float second = (3*t-1)/2;
-                tick.lineTo(10.8f+6.7f*second,16.8f-9.6f*second);
-            }
-            canvas.drawPath(tick,paint);
         }
     }
 
@@ -1031,28 +1046,14 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
     }
 
-    private final class Tile extends FrameLayout {
+    private final class Tile extends LibrarySelection.Tile {
         final DownloadSymbol symbol = new DownloadSymbol();
         FavoriteDownloads.Badge lastBadge;
         final ImageView cover;
-        final ChoiceMark mark;
-        final android.graphics.drawable.GradientDrawable border;
-        final android.animation.ValueAnimator reveal = new android.animation.ValueAnimator();
-        final android.animation.ValueAnimator check = new android.animation.ValueAnimator();
-        boolean showingMark, checked;
         FavoriteStore boundStore;
-        float exposure;
         final TextView title, badge;
         Tile() {
-            super(FavoriteLibrary.this.host);
-            border = Ui.shape(0,24,host);
-            border.setStroke(dp(2),Ui.accent(host));
-            border.setAlpha(0);
-            setForeground(border);
-            reveal.setInterpolator(EASE);
-            reveal.addUpdateListener(a -> showMark((float)a.getAnimatedValue()));
-            check.setInterpolator(new android.view.animation.PathInterpolator(.3f,0f,.22f,1f));
-            check.addUpdateListener(a -> showCheck((float)a.getAnimatedValue()));
+            super(FavoriteLibrary.this.host,true);
             setBackground(Ui.shape(Ui.soft(host),24,host));
             setClipToOutline(true);
             var placeholder = new ImageView(host);
@@ -1094,10 +1095,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             label.setMarginStart(dp(10));
             label.topMargin = dp(12);
             addView(badge,label);
-            mark = new ChoiceMark();
-            var m = new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.TOP|Gravity.END);
-            m.setMargins(0,dp(14),dp(14),0);
-            addView(mark,m);
+            finishContent();
         }
         void bind(Favorites.Video video,int side) {
             if (getLayoutParams() == null || getLayoutParams().height != side)
@@ -1106,68 +1104,30 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             boolean same = store == boundStore && video.equals(getTag());
             boolean sameWork = store == boundStore && getTag() instanceof Favorites.Video old && old.link().equals(video.link());
             boundStore = store;
+            if (!sameWork) reflow.reset(this);
             if (!same) {
                 setTag(video);
                 title.setText(video.title());
-                PreviewImages.favorite(cover,video,store,sameWork);
+                var previous = reflow.before.get(video.link().workKey());
+                var image = previous == null ? null : previous.image();
+                if (!sameWork && image != null) cover.setImageBitmap(image);
+                PreviewImages.favorite(cover,video,store,sameWork || image != null);
             }
             selection(video,same && isAttachedToWindow(),0);
-        }
-
-        private void showMark(float value) {
-            exposure = value;
-            mark.setAlpha(value);
-            mark.setTranslationY(-dp(6)*(1-value));
-            float scale = .48f + .52f*value;
-            mark.setScaleX(scale);
-            mark.setScaleY(scale);
-        }
-
-        private void showCheck(float value) {
-            mark.fraction = value;
-            mark.invalidate();
-            border.setAlpha(Math.round(value*255));
-            float scale = 1f - .036f*value;
-            setScaleX(scale);
-            setScaleY(scale);
         }
 
         void selection(Favorites.Video video,boolean animate,int delay) {
             boolean selectable = selecting && !transfers.active(video.link());
             boolean chosen = selectable && selected.containsKey(video.link().workKey());
-            if (animate && showingMark == selectable && checked == chosen
-                    && badge.getMaxWidth() == Math.max(dp(54),getLayoutParams().height-dp(selectable ? 54 : 20))) return;
-            boolean run = animate && UiMotion.canAnimate(this);
-            if (!run || showingMark != selectable) {
-                reveal.cancel();
-                showingMark = selectable;
-                float target = selectable ? 1f : 0f;
-                if (run) {
-                    reveal.setFloatValues(exposure,target);
-                    reveal.setStartDelay(selectable ? delay : 0);
-                    reveal.setDuration(selectable ? 240 : 170);
-                    reveal.start();
-                } else showMark(target);
-            }
-            if (!run || checked != chosen) {
-                check.cancel();
-                checked = chosen;
-                float target = chosen ? 1f : 0f;
-                if (run) {
-                    check.setFloatValues(mark.fraction,target);
-                    check.setStartDelay(delay);
-                    check.setDuration(chosen ? 250 : 190);
-                    check.start();
-                } else showCheck(target);
-            }
+            boolean changed = setChoice(selectable,chosen,animate,delay);
             int max = Math.max(dp(54),getLayoutParams().height-dp(selectable ? 54 : 20));
+            if (!changed && badge.getMaxWidth() == max) return;
             if (badge.getMaxWidth() != max) badge.setMaxWidth(max);
             updateBadge(video,false);
         }
 
         @Override protected void onDetachedFromWindow() {
-            reveal.cancel();
-            check.cancel();
+            reflow.reset(this);
             super.onDetachedFromWindow();
         }
 
@@ -1200,46 +1160,6 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             String spoken = moving ? "下载中" + display : state.text();
             setContentDescription(video.title() + "，" + video.author()
                     + (spoken.isEmpty() ? "" : "，" + spoken) + (checked ? "，已选择" : ""));
-        }
-    }
-
-    /** Intercept only a deliberate downward drag at the very top, including empty states. */
-    private final class PullArea extends FrameLayout {
-        private float x,y;
-        private boolean eligible,drag;
-        private final int slop = android.view.ViewConfiguration.get(host).getScaledTouchSlop();
-        PullArea() { super(FavoriteLibrary.this.host); }
-        @Override public boolean onInterceptTouchEvent(MotionEvent e) {
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                eligible = !grid.canScrollVertically(-1) && !busy && !selecting;
-                drag = false;
-                x = e.getX(); y = e.getY();
-            }
-            if (e.getActionMasked() == MotionEvent.ACTION_MOVE && eligible && !busy && !selecting) {
-                float dy = e.getY()-y;
-                if (dy < -slop || Math.abs(e.getX()-x)>slop && Math.abs(e.getX()-x)>dy) eligible = false;
-                else if (dy > slop && !grid.canScrollVertically(-1)) drag = true;
-            }
-            return drag;
-        }
-        @Override public boolean onTouchEvent(MotionEvent e) {
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) return eligible;
-            if (e.getActionMasked() == MotionEvent.ACTION_MOVE && eligible && !busy && !selecting) {
-                float delta = Math.min(dp(88),Math.max(0,(e.getY()-y-slop)*.48f));
-                drag = delta > 0;
-                grid.animate().cancel();
-                grid.setTranslationY(delta);
-                spinner.setVisibility(View.VISIBLE);
-                spinner.setAlpha(Math.min(1,delta/dp(48)));
-            } else if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
-                boolean refresh = drag && grid.getTranslationY() >= dp(48)
-                        && e.getActionMasked() == MotionEvent.ACTION_UP && !busy && !selecting;
-                eligible = drag = false;
-                grid.animate().translationY(0).setDuration(190).start();
-                if (refresh) refresh();
-                else if (!busy) spinner.setVisibility(View.GONE);
-            }
-            return true;
         }
     }
 }
