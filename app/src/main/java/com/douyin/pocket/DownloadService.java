@@ -362,11 +362,12 @@ public final class DownloadService extends Service {
 
         private boolean stream(String url, File file, MediaInfo item, String stage, int base, int span, Partial partial) throws IOException {
             String current = url;
+            URI previous = null;
             boolean debug = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
             for (int redirects = 0; redirects < 8; redirects++) {
                 checkCancel();
                 if (job.paused) return false;
-                URI uri = NetworkTargets.media(current, item.platform(), debug);
+                URI uri = NetworkTargets.mediaHop(current, item.platform(), debug, previous);
                 HttpURLConnection c = (HttpURLConnection) uri.toURL().openConnection();
                 connection = c;
                 try {
@@ -385,6 +386,7 @@ public final class DownloadService extends Service {
                     if (code >= 300 && code < 400) {
                         String next = c.getHeaderField("Location");
                         if (next == null) throw new IOException("媒体缺少跳转地址");
+                        previous = uri;
                         try { current = uri.resolve(next).toString(); }
                         catch (IllegalArgumentException badLocation) { throw new IOException("媒体跳转地址无效"); }
                         continue;

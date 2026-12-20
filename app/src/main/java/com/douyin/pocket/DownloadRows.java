@@ -77,7 +77,7 @@ final class DownloadRows {
                 card.setTransitionName(transitionName(row));
                 addWorkHeader(card, row, ink);
                 if (row.state == BatchDownloads.State.DONE && row.file != null) continue;
-                boolean skipped = isSkipped(row);
+                boolean skipped = row.skipped();
                 if (!skipped) Ui.gap(card,12);
                 if (row.task != null) {
                     addTransfer(card, app, row.task, ink);
@@ -118,15 +118,9 @@ final class DownloadRows {
         return card;
     }
 
-    private static boolean isSkipped(BatchDownloads.Row row) {
-        return row.state == BatchDownloads.State.FAILED
-                && (BatchDownloads.SELECTION_CANCELLED.equals(row.message)
-                    || BatchDownloads.SELECTION_SKIPPED.equals(row.message));
-    }
-
     private static void addWorkHeader(LinearLayout card, BatchDownloads.Row row, int ink) {
         String platform = row.input.platformName();
-        if (isSkipped(row)) platform += " · " + row.message;
+        if (row.skipped()) platform += " · " + row.message;
         addWorkHeader(card, row.media, row.file, row.title(), platform, ink);
     }
 

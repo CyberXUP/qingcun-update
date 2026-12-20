@@ -11,8 +11,8 @@ android {
         manifestPlaceholders = [pocketLabel: coexist ? '轻存（共存版）' : '轻存']
         minSdk 33
         targetSdk 37
-        versionCode 54
-        versionName '3.1.4'
+        versionCode 56
+        versionName '3.1.6'
     }
     buildTypes {
         release {

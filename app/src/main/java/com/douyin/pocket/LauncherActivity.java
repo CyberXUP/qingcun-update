@@ -15,6 +15,7 @@ public final class LauncherActivity extends Activity {
                     && app.overlayOnLaunch() && app.overlayLaunchMode()
                     && !MainActivity.needsTutorial(this) && app.overlayAllowed()) {
                 if (app.startOverlay(true)) {
+                    app.checkUpdates(UpdateChecks.Entry.OVERLAY);
                     app.main.post(app.sessions::checkAll);
                     return;
                 }

@@ -40,6 +40,29 @@ final class NetworkTargets {
         return uri;
     }
 
+    // Some Douyin VOD responses redirect the very same object to a regional edge.
+    // These endpoints are never accepted as initial URLs, pages or arbitrary mirrors.
+    static URI mediaHop(String url, String platform, boolean debug, URI previous) throws IOException {
+        try {
+            return media(url, platform, debug);
+        } catch (UnsupportedMedia rejected) {
+            if (!"douyin".equals(platform) || previous == null || !secure(previous)
+                    || !within(previous.getHost().toLowerCase(Locale.ROOT), "douyinvod.com")) throw rejected;
+            URI edge = URI.create(url);
+            if (!"https".equalsIgnoreCase(edge.getScheme()) || edge.getHost() == null
+                    || edge.getRawUserInfo() != null || edge.getRawFragment() != null) throw rejected;
+            String host = edge.getHost().toLowerCase(Locale.ROOT);
+            boolean known = edge.getPort() == 58001 && host.matches("[a-f0-9]{8}\\.ydycdn\\.cn")
+                    || edge.getPort() == 8889 && host.matches("[a-z0-9]{32,63}\\.wmzfylgdsz\\.com");
+            String path = previous.getRawPath();
+            int start = path.indexOf("/video/tos/");
+            if (!known || start < 0 || !path.substring(start).matches("/video/tos/[a-zA-Z0-9_/-]+")
+                    || !edge.getRawPath().endsWith(path.substring(start))
+                    || !edge.getRawPath().matches("/[a-zA-Z0-9_/-]+")) throw rejected;
+            return edge;
+        }
+    }
+
     private static boolean mediaHost(String host, String platform, boolean debug) {
         if (debug && host.equals("raw.githubusercontent.com")) return true;
         return switch (platform) {

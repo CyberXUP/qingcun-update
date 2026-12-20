@@ -190,6 +190,23 @@ public final class MediaParser {
         return List.copyOf(merged.values());
     }
 
+    // Only the unsigned public share endpoint has this alternate representation.
+    // Leave ordinary media URLs, signed queries and unknown parameters untouched.
+    static String sharePlayback(java.net.URI source) {
+        if (!"aweme.snssdk.com".equalsIgnoreCase(source.getHost())
+                || !"/aweme/v1/playwm/".equals(source.getRawPath())
+                || source.getRawFragment() != null || source.getRawQuery() == null) return null;
+        var params = new ArrayList<String>();
+        boolean hasVideo = false;
+        for (String part : source.getRawQuery().split("&")) {
+            if (part.matches("video_id=[a-zA-Z0-9_-]+") && !hasVideo) hasVideo = true;
+            else if (part.matches("logo_name=[a-zA-Z0-9_-]*")) continue;
+            else if (!part.matches("line=[0-9]+|ratio=[0-9]+p")) return null;
+            params.add(part);
+        }
+        return hasVideo ? "https://aweme.snssdk.com/aweme/v1/play/?" + String.join("&", params) : null;
+    }
+
     private static void add(List<MediaInfo.Variant> out, JSONObject addr, JSONObject video, boolean hevc, long rate) {
         if (addr == null) return;
         JSONArray list = addr.optJSONArray("url_list");
@@ -198,7 +215,12 @@ public final class MediaParser {
         for (int i = 0; i < list.length(); i++) {
             String url = list.optString(i, "");
             if (url.startsWith("//")) url = "https:" + url;
-            try { urls.add(NetworkTargets.media(url, "douyin", false).toString()); }
+            try {
+                var source = NetworkTargets.media(url, "douyin", false);
+                String playback = sharePlayback(source);
+                if (playback != null) urls.add(playback);
+                urls.add(source.toString());
+            }
             catch (java.io.IOException ignored) { }
         }
         if (!urls.isEmpty()) out.add(new MediaInfo.Variant(addr.optInt("width", video.optInt("width")),

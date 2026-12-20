@@ -21,6 +21,8 @@ public final class PocketApp extends Application {
     public final ExecutorService io = Executors.newSingleThreadExecutor();
     final java.util.Map<String, DownloadTask> downloads = new java.util.LinkedHashMap<>();
     private final android.util.LruCache<String, String> resolvedLinks = new android.util.LruCache<>(128);
+    final UpdateChecks updates = new UpdateChecks();
+    private final ExecutorService updateWorker = Executors.newSingleThreadExecutor();
     final BatchDownloads batch = new BatchDownloads(this);
     android.net.Uri lastSavedUri;
     String lastSavedMessage = "";
@@ -138,6 +140,33 @@ public final class PocketApp extends Application {
     }
     public void unwatch(Runnable r) { observers.remove(r); }
     public void changed() { for (Runnable r : new ArrayList<>(observers)) r.run(); }
+
+    void checkUpdates(UpdateChecks.Entry entry) {
+        if (!UpdateFeed.APP.equals(getPackageName())
+                || !updates.begin(entry, prefs().getBoolean(AppUpdates.AUTO, true))) return;
+        // A slow release mirror must never block share parsing or saving media.
+        updateWorker.execute(() -> {
+            UpdateFeed result = null;
+            long installed = Long.MAX_VALUE;
+            try {
+                installed = getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
+                result = UpdateFeed.latest();
+            } catch (Exception ignored) { }
+            UpdateFeed feed = result;
+            long version = installed;
+            main.post(() -> {
+                updates.finish(feed, version, prefs().getBoolean(AppUpdates.AUTO, true),
+                        prefs().getInt(AppUpdates.SKIP, 0));
+                changed();
+            });
+        });
+    }
+
+    void ignoreUpdate(int version) {
+        prefs().edit().putInt(AppUpdates.SKIP, version).apply();
+        updates.ignore(version);
+        changed();
+    }
 
     public static String clipboard(Context c) {
         // Call only when this UID owns input focus: Activity or focusable overlay panel.

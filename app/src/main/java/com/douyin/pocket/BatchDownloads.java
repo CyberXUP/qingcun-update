@@ -34,6 +34,9 @@ final class BatchDownloads {
             if (state == State.DONE) return savedTitle == null || savedTitle.isBlank() ? "已保存的作品" : savedTitle;
             return input.url();
         }
+        boolean skipped() {
+            return state == State.FAILED && (SELECTION_CANCELLED.equals(message) || SELECTION_SKIPPED.equals(message));
+        }
         boolean visibleInPanel() { return mode != Mode.MANUAL || task != null || state == State.DONE; }
     }
 
@@ -41,6 +44,10 @@ final class BatchDownloads {
     private final WebResolver web = new WebResolver();
     private final List<Row> rows = new ArrayList<>();
     private Row resolving;
+    // An unrelated download can retire a finished card. Keep only its small failure
+    // summary for a later tap, never the MediaInfo, signed URLs or file contents.
+    private record Failure(String message, boolean transferStarted) {}
+    private final java.util.LinkedHashMap<String, Failure> failedLinks = new java.util.LinkedHashMap<>();
     private boolean serviceHeld;
     private boolean suspended;
     private int resolveGeneration;
@@ -50,6 +57,7 @@ final class BatchDownloads {
     boolean hasWork() {
         return rows.stream().anyMatch(r -> r.state != State.DONE && r.state != State.FAILED);
     }
+    boolean hasPanelCards() { return rows.stream().anyMatch(Row::visibleInPanel); }
     int panelPending() { return (int)rows.stream().filter(r -> r.visibleInPanel() && !finished(r)).count(); }
     boolean panelChoice() { return rows.stream().anyMatch(r -> r.visibleInPanel() && r.state == State.CHOOSE); }
     int pending() { return (int) rows.stream().filter(r -> r.state != State.DONE && r.state != State.FAILED).count(); }
@@ -84,8 +92,35 @@ final class BatchDownloads {
         return true;
     }
 
+    Row floatingRow(ShareLink link) {
+        String key = link == null ? null : app.resolvedKey(link);
+        for (int i = rows.size()-1; i >= 0; i--) {
+            Row row = rows.get(i);
+            if (row.mode == Mode.FLOATING && (key == null || key.equals(app.resolvedKey(row.input))))
+                return row;
+        }
+        return null;
+    }
+
+    boolean showFailed(ShareLink link) {
+        Row previous = floatingRow(link);
+        if (previous != null) return previous.state == State.FAILED;
+        Failure failure = failedLinks.get(app.resolvedKey(link));
+        if (failure == null || containsActive(link)) return false;
+        var row = new Row(link, Mode.FLOATING, false);
+        row.displayOrder = DownloadOrder.next();
+        row.state = State.FAILED;
+        row.message = failure.message();
+        row.transferStarted = failure.transferStarted();
+        rows.add(row);
+        app.singleInPanel = false;
+        app.changed();
+        return true;
+    }
+
     boolean submitFloating(ShareLink link, boolean force) {
         if (!force && app.downloadCancelled(app.resolvedKey(link))) return true;
+        if (!force && showFailed(link)) return true;
         return submit(link, Mode.FLOATING, force);
     }
 
@@ -281,7 +316,11 @@ final class BatchDownloads {
     }
 
     private void resolved(Row row, MediaInfo media, String message) {
-        if (media != null) app.recordSource(row.input,media.key());
+        if (media != null) {
+            app.recordSource(row.input,media.key());
+            failedLinks.remove(app.resolvedKey(row.input));
+            failedLinks.remove(media.key());
+        }
         if (media != null && finishIfAlreadyHandled(row, media.key())) return;
         resolving = null;
         row.media = media;
@@ -340,6 +379,8 @@ final class BatchDownloads {
 
     void retry(Row row) {
         if (!rows.contains(row) || row.state == State.TRANSFER || row.state == State.RESOLVING) return;
+        failedLinks.remove(app.resolvedKey(row.input));
+        row.transferStarted = false;
         row.state = State.WAITING;
         row.message = "等待解析";
         row.media = null;
@@ -381,7 +422,7 @@ final class BatchDownloads {
             rows.removeIf(row -> row.task == task);
             return;
         }
-        for (Row row : rows) {
+        for (Row row : List.copyOf(rows)) {
             if (row.task != task) continue;
             complete(row, task, file, message);
             return;
@@ -394,6 +435,12 @@ final class BatchDownloads {
         row.file = file;
         row.state = file == null ? State.FAILED : State.DONE;
         row.message = message;
+        if (file != null) {
+            failedLinks.remove(task.media.key());
+            failedLinks.remove(app.resolvedKey(row.input));
+            rows.removeIf(old -> old != row && old.mode == Mode.FLOATING && old.state == State.FAILED
+                    && app.resolvedKey(old.input).equals(task.media.key()));
+        }
         if (file != null && (row.media.images().size() <= 1
                 || row.mode == Mode.FAVORITE
                 && (task.selection == null || task.selection.length == row.media.images().size()))) rememberAlias(row);
@@ -405,11 +452,24 @@ final class BatchDownloads {
 
     void clearFinished() {
         removeFinished();
+        // Clearing a card also dismisses its compact Open action. Keep the saved file and history.
+        if (app.lastSavedUri != null) {
+            app.lastSavedUri = null;
+            if (!app.downloading && app.error.isEmpty()) app.downloadMessage = "";
+        }
         app.changed();
     }
 
     private static boolean finished(Row row) { return row.state == State.DONE || row.state == State.FAILED; }
-    private void removeFinished() { rows.removeIf(BatchDownloads::finished); }
+    private void removeFinished() {
+        for (Row row : rows) {
+            if (row.mode != Mode.FLOATING || row.state != State.FAILED) continue;
+            String key = app.resolvedKey(row.input);
+            failedLinks.put(key, new Failure(row.message, row.transferStarted));
+            if (failedLinks.size() > LIMIT) failedLinks.remove(failedLinks.keySet().iterator().next());
+        }
+        rows.removeIf(BatchDownloads::finished);
+    }
 
     void suspend() {
         suspended = true;
@@ -443,6 +503,7 @@ final class BatchDownloads {
         web.cancel();
         resolving = null;
         rows.clear();
+        failedLinks.clear();
         serviceHeld = false;
     }
 }

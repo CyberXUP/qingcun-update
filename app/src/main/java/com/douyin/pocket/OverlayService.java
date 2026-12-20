@@ -29,7 +29,7 @@ import android.widget.Toast;
 /**
  * Floating ball plus a top panel. During automatic resolve/download the panel is a narrow, non-focusable
  * progress strip with a small expand handle; it expands by itself only when the user must decide
- * (manual choice, preferred quality missing, login, failure) and stays open until dismissed.
+ * (manual choice, preferred quality missing, login) and stays open until dismissed.
  * Clipboard is read only while the panel window holds focus. Login opens a full-screen Activity.
  */
 public final class OverlayService extends Service {
@@ -59,7 +59,7 @@ public final class OverlayService extends Service {
     private boolean expanded, focusable, readOnFocus;
     private DownloadSummary summary = new DownloadSummary(false, false, false, -1, "");
     private final Runnable hideClipboardHint = () -> {
-        if (missingClipboard && !expanded) dismiss();
+        if (missingClipboard && !expanded && visibleUpdate() == null) dismiss();
     };
     private final Runnable tuckBall = () -> {
         if (bubble != null && !touchingBall && !summary.running() && !this.closingPanel) setTucked(true);
@@ -77,6 +77,9 @@ public final class OverlayService extends Service {
     private boolean stripActionReady, sameHeading;
     private ProgressBar stripProgress;
     private Button stripOpen;
+    private HomeAction homeAction;
+    private LinearLayout footer;
+    private boolean needsClipboardButton;
     private android.animation.ValueAnimator panelAnimation;
     private Button handle;
     // expanded body
@@ -524,7 +527,7 @@ public final class OverlayService extends Service {
         panelAnimation = android.animation.ValueAnimator.ofFloat(reveal,target);
         panelAnimation.setDuration(Math.max(85,Math.round((on ? 335 : 275)*Math.abs(target-reveal))));
         panelAnimation.setInterpolator(new android.view.animation.PathInterpolator(.25f,.08f,.22f,1f));
-        if (on && reveal == 0f) renderBody();
+        if (on && reveal == 0f) { renderBody(); syncFooter(); }
         viewport.prepare();
         if (reveal == 0f || reveal == 1f) updateHeader();
         layoutPanelViews();
@@ -657,6 +660,8 @@ public final class OverlayService extends Service {
             bubble.setScaleY(1f);
             bubble.setVisibility(View.VISIBLE);
         }
+        homeAction = null;
+        footer = null;
         viewport = null; compactHead = null; detailHead = null; detailTitle = null; detailPercent = null;
         stripTitle = null; stripPercent = null; stripSummary = null; stripProgress = null; stripOpen = null; handle = null; bodyScroll = null; body = null;
         bodyKey = ""; albumPicker = null; saveButton = null; panelParams = null;
@@ -721,7 +726,7 @@ public final class OverlayService extends Service {
 
     private void removeCallbacks() { app.main.removeCallbacks(autoClose); timedMessage = ""; }
     private void scheduleAutoClose() {
-        String message = expanded || clipboardDownloadCancelled() || app.resolving || app.downloading
+        String message = expanded || failedLink() || visibleUpdate() != null || clipboardDownloadCancelled() || app.resolving || app.downloading
                 || (app.batch.panelPending()>0) || missingClipboard ? "" : title(false);
         if (message.equals(timedMessage)) return;
         removeCallbacks();
@@ -729,7 +734,7 @@ public final class OverlayService extends Service {
         timedMessage = message;
         app.main.postDelayed(autoClose, app.lastSavedUri == null ? 3000 : 12000);
     }
-    private boolean idle() { return !summary.busy() && (!app.singleInPanel || app.error.isEmpty() && app.attention.isEmpty()); }
+    private boolean idle() { return !failedLink() && !summary.busy() && (!app.singleInPanel || app.error.isEmpty() && app.attention.isEmpty()); }
 
     // ---------- panel content ----------
 
@@ -762,29 +767,31 @@ public final class OverlayService extends Service {
         compactHead.addView(stripPercent);
         stripOpen = Ui.action(this,"打开",true,() -> {
             if (expanded) return;
-            if (clipboardDownloadCancelled()) {
+            if (failedLink()) {
+                var failed = floatingFailure();
+                if (failed != null) app.batch.retry(failed);
+                else submitFromPanel(ShareLink.extract(app.inputUrl), true);
+            } else if (clipboardDownloadCancelled()) {
                 if (clipboardDownload()==null) submitFromPanel(clipboardLink,true);
             } else if (canOpenSaved()) SavedMedia.open(this,app.lastSavedUri);
         });
         // The reveal fraction owns scale here. Keep the button's ripple for presses.
         stripOpen.setStateListAnimator(null);
+        stripOpen.setSingleLine(true);
+        homeAction = new HomeAction();
+        int buttonSize = homeAction.size;
+        stripOpen.setMinimumHeight(buttonSize);
+        stripOpen.setPadding(Ui.dp(this, 6), 0, Ui.dp(this, 6), 0);
+        stripOpen.setLetterSpacing(0);
+        stripOpen.setAutoSizeTextTypeUniformWithConfiguration(12,14,1,android.util.TypedValue.COMPLEX_UNIT_DIP);
         stripOpen.setVisibility(View.GONE);
-        var openParams = new LinearLayout.LayoutParams(-2, -2);
+        var openParams = new LinearLayout.LayoutParams(homeAction.pillWidth(), buttonSize);
         openParams.setMarginStart(Ui.dp(this, 6));
         compactHead.addView(stripOpen, openParams);
-        var expand = new FrameLayout(this);
-        int buttonSize = Ui.dp(this, 32);
-        expand.setContentDescription("打开轻存");
-        expand.setFocusable(true);
-        expand.setBackground(Ui.outline(Ui.cardColor(this), Ui.line(this), Ui.ACTION_RADIUS, this));
-        int glyphSize = Ui.dp(this, 17);
-        expand.addView(new ExpandGlyph(this),
-                new FrameLayout.LayoutParams(glyphSize, glyphSize, Gravity.CENTER));
-        UiMotion.press(expand);
-        expand.setOnClickListener(v -> openMainActivity());
         var expandParams = new LinearLayout.LayoutParams(buttonSize, buttonSize);
         expandParams.setMarginStart(Ui.dp(this, 5));
-        top.addView(expand, expandParams);
+        top.addView(homeAction, expandParams);
+        homeAction.sync();
         top.setMinimumHeight(Ui.dp(this, 28));
         top.setOnTouchListener(new View.OnTouchListener() {
             private float startX, startY;
@@ -826,7 +833,11 @@ public final class OverlayService extends Service {
         viewport = new PanelViewport();
         bodyScroll = new ScrollView(this);
         body = Ui.column(this);
-        bodyScroll.addView(body);
+        var stack = Ui.column(this);
+        footer = Ui.column(this);
+        stack.addView(body);
+        stack.addView(footer);
+        bodyScroll.addView(stack);
         viewport.addView(stripSummary,-1,-2);
         viewport.addView(bodyScroll,-1,-2);
         panel.addView(viewport,new LinearLayout.LayoutParams(-1,-2));
@@ -843,23 +854,93 @@ public final class OverlayService extends Service {
         layoutPanelViews();
     }
 
-    private void openMainActivity() {
+    private void openMainActivity(boolean download) {
+        var update = visibleUpdate();
+        if (download && update == null) return;
         closePanel();
         Intent intent = new Intent(this, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(MainActivity.EXTRA_OPEN_MAIN_FROM_OVERLAY, true);
+        if (update != null) intent.putExtra(MainActivity.EXTRA_UPDATE_VERSION, update.code())
+                .putExtra(MainActivity.EXTRA_DOWNLOAD_UPDATE, download);
         startActivity(intent);
+    }
+
+    private final class HomeAction extends FrameLayout {
+        private final TextView label;
+        private final ExpandGlyph arrows;
+        private android.animation.ValueAnimator animation;
+        private Boolean showing;
+        private final int size = Ui.dp(OverlayService.this, 32);
+
+        HomeAction() {
+            super(OverlayService.this);
+            var c = OverlayService.this;
+            label = Ui.text(c, "更新", 14, ink());
+            label.setSingleLine(true);
+            label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Math.min(label.getTextSize(), Ui.dp(c, 16)));
+            label.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            var lp = new LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL);
+            lp.setMarginStart(Ui.dp(c, 11));
+            addView(label, lp);
+            arrows = new ExpandGlyph(c);
+            int side = Ui.dp(c, 17);
+            var icon = new LayoutParams(side, side, Gravity.END | Gravity.CENTER_VERTICAL);
+            icon.setMarginEnd((size-side)/2);
+            addView(arrows, icon);
+            setFocusable(true);
+            UiMotion.press(this);
+            setOnClickListener(v -> openMainActivity(false));
+        }
+
+        int pillWidth() {
+            return size + (int)Math.ceil(label.getPaint().measureText("更新")) + Ui.dp(getContext(), 11);
+        }
+
+        void sync() {
+            boolean update = visibleUpdate() != null;
+            if (showing != null && showing == update) return;
+            boolean animate = showing != null && UiMotion.canAnimate(this);
+            showing = update;
+            var c = OverlayService.this;
+            int color = update ? Ui.accent(c) : Ui.cardColor(c);
+            arrows.color = update ? Ui.onAccent(color) : ink();
+            arrows.invalidate();
+            label.setTextColor(arrows.color);
+            setContentDescription(update ? "更新，打开轻存" : "打开轻存");
+            setBackground(Ui.outline(color,update ? color : Ui.line(c),Ui.ACTION_RADIUS,c));
+            if (animation != null) animation.cancel();
+            int extra = pillWidth() - size;
+            if (!animate) { frame(update ? extra : 0, extra); return; }
+            animation = android.animation.ValueAnimator.ofInt(getLayoutParams().width-size, update ? extra : 0);
+            animation.setDuration(260);
+            animation.setInterpolator(new android.view.animation.PathInterpolator(.2f,0f,.2f,1f));
+            animation.addUpdateListener(a -> frame((int)a.getAnimatedValue(), extra));
+            animation.start();
+        }
+
+        private void frame(int width, int extra) {
+            getLayoutParams().width = size + width;
+            label.setAlpha(Math.max(0f, Math.min(1f, (width - extra * .8f) / (.2f * extra))));
+            requestLayout();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (animation != null) animation.cancel();
+            super.onDetachedFromWindow();
+        }
     }
 
     private final class ExpandGlyph extends View {
         private final Paint glyph = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int color = ink();
         ExpandGlyph(android.content.Context context) { super(context); }
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             float size = Math.min(getWidth(), getHeight());
             float centerX = getWidth() / 2f, centerY = getHeight() / 2f;
             float reach = size * .31f;
-            glyph.setColor(ink());
+            glyph.setColor(color);
             glyph.setStyle(Paint.Style.STROKE);
             glyph.setStrokeWidth(Math.max(Ui.dp(OverlayService.this, 1.8f), size * .075f));
             glyph.setStrokeCap(Paint.Cap.ROUND);
@@ -889,29 +970,87 @@ public final class OverlayService extends Service {
         if (!TextUtils.equals(view.getText(),value)) view.setText(value);
     }
 
-    private void setPanelTitle(TextView label, boolean detail) {
-        setLabel(label,title(detail));
-        boolean showLink = missingClipboard && pendingDouyinPrompt == null;
-        if ((label.getCompoundDrawablesRelative()[0] != null) == showLink) return;
-        var icon = showLink ? getDrawable(R.drawable.ic_share_out).mutate() : null;
-        if (icon != null) {
-            int side = Ui.dp(this,18);
-            icon.setBounds(0,0,side,side);
-            icon.setTint(ink());
+    private void setPanelTitle(TextView label, boolean detail, PanelStatus status) {
+        // Keep the link hint on one line as the home button grows on narrow panels.
+        setLabel(label, status == PanelStatus.LINK && app.downloadMessage.isEmpty() && Boolean.TRUE.equals(homeAction.showing)
+                ? "复制链接后点悬浮球" : title(detail));
+        if (label.getTag() == status) return;
+        label.setTag(status);
+        var icon = PanelSymbol.create(status, Ui.dp(this, 20), ink());
+        label.setCompoundDrawablePadding(Ui.dp(this, 7));
+        label.setCompoundDrawablesRelative(icon, null, null, null);
+    }
+
+    private BatchDownloads.Row floatingFailure() {
+        var row = app.batch.floatingRow(clipboardLink);
+        return row != null && row.state == BatchDownloads.State.FAILED ? row : null;
+    }
+
+    private boolean singleFailure() {
+        if (!app.singleInPanel || app.resolving || app.downloading || app.error.isEmpty()) return false;
+        ShareLink last = ShareLink.extract(app.inputUrl);
+        return last != null && (clipboardLink == null || app.resolvedKey(last).equals(app.resolvedKey(clipboardLink)));
+    }
+
+    private boolean failedLink() {
+        return !missingClipboard && !readOnFocus && pendingDouyinPrompt == null
+                && clipboardDownload() == null && (floatingFailure() != null || singleFailure());
+    }
+
+    private PanelStatus panelStatus() {
+        if (pendingDouyinPrompt != null) return PanelStatus.LOGIN;
+        if (readOnFocus) return PanelStatus.READING;
+        if (missingClipboard) return PanelStatus.EMPTY;
+        var row = app.batch.floatingRow(clipboardLink);
+        if (failedLink()) return row != null && row.skipped() ? PanelStatus.CANCELLED : PanelStatus.FAILED;
+        if (clipboardDownloadCancelled()) return PanelStatus.CANCELLED;
+        var task = clipboardDownload();
+        if (task == null && row != null) task = row.task;
+        if (task != null) return PanelStatus.transfer(task.paused, task.userCancelled);
+        if (row != null) {
+            switch (row.state) {
+                case WAITING -> { return PanelStatus.WAITING; }
+                case RESOLVING -> { return PanelStatus.PARSING; }
+                case CHOOSE -> { return PanelStatus.CHOOSING; }
+                default -> { }
+            }
         }
-        label.setCompoundDrawablePadding(showLink ? Ui.dp(this,6) : 0);
-        label.setCompoundDrawablesRelative(icon,null,null,null);
+        if (app.singleInPanel && app.resolving || app.batch.resolving()) return PanelStatus.PARSING;
+        if (app.batch.panelChoice()) return PanelStatus.CHOOSING;
+        if (!app.downloads.isEmpty())
+            return app.downloads.values().stream().allMatch(d -> d.paused) ? PanelStatus.PAUSED : PanelStatus.DOWNLOADING;
+        if (summary.busy()) return PanelStatus.WAITING;
+        if (app.singleInPanel && !app.error.isEmpty()) return PanelStatus.FAILED;
+        if (app.lastSavedUri != null) return PanelStatus.SAVED;
+        if (app.singleInPanel && (app.media != null || !app.attention.isEmpty())) return PanelStatus.CHOOSING;
+        if (app.singleInPanel && "下载已取消".equals(app.downloadMessage)) return PanelStatus.CANCELLED;
+        return PanelStatus.LINK;
+    }
+
+    // Defer the offer without consuming it. Recheck on tap as well as on each rebind.
+    private UpdateFeed visibleUpdate() {
+        var feed = app.updates.badge();
+        if (feed == null || readOnFocus || pendingDouyinPrompt != null) return null;
+        boolean work = app.resolving || app.downloading || app.queued() > 0 || !app.downloads.isEmpty()
+                || app.batch.hasWork();
+        boolean card = app.batch.hasPanelCards()
+                || app.singleInPanel && (app.media != null || !app.error.isEmpty() || !app.attention.isEmpty());
+        boolean action = clipboardDownloadCancelled() || canOpenSaved();
+        return panelStatus().allowsUpdate(work, card, action) ? feed : null;
     }
 
     private void updateHeader() {
-        setPanelTitle(stripTitle,false);
-        setPanelTitle(detailTitle,true);
-        boolean retry = clipboardDownloadCancelled();
+        homeAction.sync();
+        var status = panelStatus();
+        setPanelTitle(stripTitle, false, status);
+        setPanelTitle(detailTitle, true, status);
+        boolean failed = failedLink();
+        boolean retry = failed || clipboardDownloadCancelled();
         boolean showAction = retry || canOpenSaved();
         if (panelAnimation == null && !expanded && (stripOpen.getVisibility() == View.VISIBLE) != showAction)
             UiMotion.change(compactHead,null,stripTitle,stripPercent,stripOpen);
         stripOpen.setVisibility(showAction ? View.VISIBLE : View.GONE);
-        setLabel(stripOpen,retry ? "重新下载" : "打开");
+        setLabel(stripOpen,failed ? "重新解析" : retry ? "重新下载" : "打开");
         stripProgress.setVisibility(summary.busy() ? View.VISIBLE : View.GONE);
         setLabel(stripSummary,summary.batch() ? summary.label() : "");
         String percent = !retry && summary.percent() >= 0 ? summary.percent()+"%" : "";
@@ -983,9 +1122,22 @@ public final class OverlayService extends Service {
     private String title(boolean expanded) {
         if (pendingDouyinPrompt != null) return DouyinLoginPrompt.TITLE;
         if (missingClipboard) return "剪贴板没有作品链接";
-        if (clipboardDownloadCancelled()) return "此链接已取消下载";
-        if (clipboardDownload() != null) return "此链接正在保存";
-        if (!expanded && app.lastSavedUri != null) return "下载完成";
+        if (readOnFocus) return "复制作品链接后点悬浮球";
+        var row = app.batch.floatingRow(clipboardLink);
+        if (failedLink()) {
+            if (row != null && row.skipped()) return row.message;
+            return (row != null ? row.transferStarted : app.media != null) ? "下载失败" : "解析失败";
+        }
+        if (clipboardDownloadCancelled()) return "已取消";
+        if (clipboardDownload() != null) return clipboardDownload().paused ? "已暂停" : "正在下载";
+        if (row != null) {
+            switch (row.state) {
+                case WAITING, RESOLVING, CHOOSE -> { return row.message; }
+                case TRANSFER -> { return row.task != null && row.task.paused ? "已暂停" : "正在下载"; }
+                default -> { }
+            }
+        }
+        if (!expanded && app.lastSavedUri != null && !summary.busy()) return "下载完成";
         boolean expired = app.singleInPanel && app.media != null && app.media.expired();
         if (app.singleInPanel && app.resolving) return "正在解析 · " + (app.link == null ? "" : app.link.platformName());
         if (app.downloading) return app.media == null ? "正在保存" : "正在保存 · " + app.media.title();
@@ -1004,7 +1156,7 @@ public final class OverlayService extends Service {
         boolean wasRunning = summary.running();
         summary = DownloadSummary.from(app,true);
         if (wasRunning && !summary.running()) touchBall();
-        if (missingClipboard && (app.resolving || app.downloading)) {
+        if (missingClipboard && (app.resolving || app.downloading || summary.busy())) {
             missingClipboard = false;
             app.main.removeCallbacks(hideClipboardHint);
         }
@@ -1012,13 +1164,13 @@ public final class OverlayService extends Service {
         // Only a decision from the floating/share flow should open the panel automatically.
         String decision = decisionKey();
         boolean autoDecision = !decision.isEmpty() && !decision.equals(expandedFor);
-        if (panel != null && expanded && !readOnFocus) expandedFor = decision;
+        if (panel != null && (expanded || failedLink()) && !readOnFocus) expandedFor = decision;
         if (panel == null && (app.singleInPanel && (app.resolving || app.downloading) || autoDecision
                 || summary.batch() && !app.batch.homeWorkOnly() || app.lastSavedUri != null && !app.hasResumedActivity()) && !app.loginActive
                 && app.requestGeneration() != suppressedGeneration) showStrip();
         if (panel != null) {
             if (!readOnFocus && !missingClipboard && !clipboardDownloadCancelled() && clipboardDownload() == null
-                    && autoDecision && !expanded) {
+                    && autoDecision && !failedLink() && !expanded) {
                 expandedFor = decision;
                 expand(true);
             }
@@ -1038,7 +1190,7 @@ public final class OverlayService extends Service {
             if (expanded) {
                 String oldKey = bodyKey;
                 renderBody();
-                if (!oldKey.equals(bodyKey)) resizeContent();
+                if (syncFooter() || !oldKey.equals(bodyKey)) resizeContent();
             }
             layoutPanelViews();
             scheduleAutoClose();
@@ -1079,6 +1231,7 @@ public final class OverlayService extends Service {
         if (prompt != null) {
             if ("douyin-login-prompt".equals(bodyKey)) return;
             bodyKey = "douyin-login-prompt";
+            needsClipboardButton = false;
             if (panelAnimation == null) UiMotion.change(body,UiMotion.Card.class);
             body.removeAllViews();
             body.addView(line(DouyinLoginPrompt.MESSAGE, 13, ink()));
@@ -1129,7 +1282,7 @@ public final class OverlayService extends Service {
             Ui.gap(body,8);
         }
         boolean readClipboard = (app.batch.panelPending()>0) || needsDecision() && !app.inputUrl.isEmpty();
-        if (clipboardDownloadCancelled()) {
+        if (!failedLink() && clipboardDownloadCancelled()) {
             body.addView(line("此链接已取消下载", 13, Ui.warning(this)));
             body.addView(action("重新下载", true, () -> submitFromPanel(clipboardLink, true)));
         } else if (app.singleInPanel && app.resolving) {
@@ -1160,15 +1313,57 @@ public final class OverlayService extends Service {
             if (app.queued() > 0) body.addView(action("跳过，处理下一项（" + app.queued() + "）", false, app::skipCurrent));
             updateSave();
         } else if (!app.downloading) {
-            if (app.batch.panelPending()==0 && app.lastSavedUri == null && app.downloadMessage.isEmpty())
+            if (!failedLink() && app.batch.panelPending()==0 && app.lastSavedUri == null && app.downloadMessage.isEmpty())
                 body.addView(line("在抖音、小红书或 B站复制分享链接，再点一下悬浮球。", 13, muted()));
             readClipboard = true;
         }
+        needsClipboardButton = readClipboard;
+    }
+
+    private record FooterState(boolean clipboard, UpdateFeed feed) {}
+
+    private boolean syncFooter() {
+        var update = visibleUpdate();
+        boolean readClipboard = pendingDouyinPrompt == null && (needsClipboardButton || update != null);
+        if (footer.getTag() instanceof FooterState last && last.clipboard() == readClipboard
+                && last.feed() == update) return false;
+        footer.setTag(new FooterState(readClipboard, update));
+        footer.removeAllViews();
         if (readClipboard) {
             var read = action("读取剪贴板并解析", false, () -> { setFocusable(true); requestClipboardRead(); });
             Ui.transparentAction(read);
-            body.addView(read);
+            footer.addView(read);
+            if (update != null) addUpdateSection(update);
         }
+        return true;
+    }
+
+    private void addUpdateSection(UpdateFeed update) {
+        var section = Ui.column(this);
+        footer.addView(section, new LinearLayout.LayoutParams(-1, -2));
+        var rule = Ui.divider(this);
+        var params = new LinearLayout.LayoutParams(-1, Math.max(1, Ui.dp(this, .5f)));
+        params.topMargin = params.bottomMargin = Ui.dp(this, 16);
+        section.addView(rule, params);
+
+        var card = Ui.column(this);
+        int inset = Ui.dp(this, 14);
+        card.setPadding(inset, inset, inset, inset);
+        card.setBackground(Ui.outline(Ui.cardColor(this), Ui.line(this), Ui.CARD_RADIUS, this));
+        card.addView(Ui.heading(this, "轻存 " + AppUpdates.displayVersion(update.version()), 16));
+        String notes = update.notes().trim();
+        var summaryText = line(notes.isEmpty() ? "新版本可供下载。" : notes, 14, muted());
+        summaryText.setMaxLines(5);
+        summaryText.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(summaryText);
+        section.addView(card, new LinearLayout.LayoutParams(-1, -2));
+        section.addView(action("下载更新", true, () -> openMainActivity(true)));
+        var ignore = action("忽略并不再提示", false, () -> {
+            if (visibleUpdate() == update) app.ignoreUpdate(update.code());
+        });
+        Ui.transparentAction(ignore);
+        section.addView(ignore);
+        if (panelAnimation == null && UiMotion.canAnimate(footer)) UiMotion.enter(section, 5);
     }
 
     private void updateSave() {
@@ -1201,6 +1396,12 @@ public final class OverlayService extends Service {
         if (getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) return;
         ShareLink link = ShareLink.extract(PocketApp.clipboard(this));
         clipboardLink = link;
+        if (link == null && failedLink()) {
+            expandedFor = decisionKey();
+            if (!expanded) setFocusable(false);
+            refresh();
+            return;
+        }
         if (needsDecision() && link == null) {
             if (!expanded) { expandedFor = decisionKey(); expand(true); }
             return;
@@ -1208,7 +1409,7 @@ public final class OverlayService extends Service {
         if (link != null) {
             missingClipboard = false;
             app.main.removeCallbacks(hideClipboardHint);
-            if (clipboardDownloadCancelled() || clipboardDownload() != null) {
+            if (failedLink() || clipboardDownloadCancelled() || clipboardDownload() != null) {
                 if (!expanded) setFocusable(false);
                 refresh();
                 return;
@@ -1229,6 +1430,13 @@ public final class OverlayService extends Service {
     }
     private boolean submitFromPanel(ShareLink link, boolean force) {
         if (link == null) return false;
+        clipboardLink = link;
+        if (!force && (singleFailure() || app.batch.showFailed(link))) {
+            expandedFor = decisionKey();
+            if (!expanded) setFocusable(false);
+            refresh();
+            return false;
+        }
         if (BiliForwardActivity.openIfAvailable(this, link)) {
             dismiss();
             return false;

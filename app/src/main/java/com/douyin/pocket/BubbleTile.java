@@ -29,7 +29,8 @@ public final class BubbleTile extends TileService {
         PocketApp app=PocketApp.of(this);
         if(app.overlayRunning){getSharedPreferences("pocket",MODE_PRIVATE).edit().putBoolean("overlay_wanted",false).apply();stopService(new Intent(this,OverlayService.class));}
         else if(app.overlayAllowed()){
-            if (!app.startOverlay()) {
+            if (app.startOverlay()) app.checkUpdates(UpdateChecks.Entry.OVERLAY);
+            else {
                 android.widget.Toast.makeText(this,"无法启动悬浮球，请检查系统后台运行设置",
                         android.widget.Toast.LENGTH_LONG).show();
             }

@@ -29,6 +29,8 @@ public final class MainActivity extends Activity {
     public static final String EXTRA_SHARED_TEXT = "shared_text";
     static final String EXTRA_SHARE_DRAFT_ONLY = "shared_draft_only";
     static final String EXTRA_OPEN_MAIN_FROM_OVERLAY = "open_main_from_overlay";
+    static final String EXTRA_UPDATE_VERSION = "overlay_update_version";
+    static final String EXTRA_DOWNLOAD_UPDATE = "overlay_download_update";
     private static final String INTRODUCED = "introduced";
     static final String TUTORIAL_REVISION_KEY = "tutorial_revision";
     // Shared by 3.1.2 and later releases. Only a new guide needs a new revision.
@@ -98,7 +100,7 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         app = PocketApp.of(this); app.exiting = false;
         Ui.edgeToEdge(getWindow());
-        getIntent().removeExtra(EXTRA_OPEN_MAIN_FROM_OVERLAY);
+        boolean fromOverlay = getIntent().getBooleanExtra(EXTRA_OPEN_MAIN_FROM_OVERLAY, false);
         if (returningUser()) {
             tutorialLaunch = app.overlayOnLaunch();
             tutorialOverlay = app.overlayRunning || tutorialLaunch && app.overlayAllowed();
@@ -160,13 +162,15 @@ public final class MainActivity extends Activity {
             acceptShared(getIntent());
             if (app.overlayOnLaunch() && app.overlayAllowed() && !app.overlayRunning) startOverlay(false);
         }
+        if (fromOverlay) openFromOverlay(getIntent());
+        else if (saved == null || !app.updates.hasLaunched()) app.checkUpdates(UpdateChecks.Entry.HOME);
         handleOverlayIntent(getIntent());
         if (saved != null && !onboarding && pendingDouyinPrompt == null) {
             String url = saved.getString("pending_douyin_parse");
             if (url != null) submitFromDownload(url, saved.getBoolean("pending_douyin_force"));
         }
         render();
-        if (!onboarding && saved != null && pendingDouyinPrompt == null) {
+        if (!fromOverlay && !onboarding && saved != null && pendingDouyinPrompt == null) {
             Object page = getLastNonConfigurationInstance();
             if (page instanceof SavedLibrary.State recent) {
                 library = new SavedLibrary(this,app);
@@ -196,11 +200,26 @@ public final class MainActivity extends Activity {
                     .putExtra(EXTRA_SHARE_DRAFT_ONLY, getIntent().getBooleanExtra(EXTRA_SHARE_DRAFT_ONLY, false));
         }
         setIntent(intent);
-        boolean explicitlyOpenMain = intent.getBooleanExtra(EXTRA_OPEN_MAIN_FROM_OVERLAY, false);
-        intent.removeExtra(EXTRA_OPEN_MAIN_FROM_OVERLAY);
-        if (explicitlyOpenMain) { showTab(false); return; }
+        if (intent.getBooleanExtra(EXTRA_OPEN_MAIN_FROM_OVERLAY, false)) {
+            openFromOverlay(intent);
+            return;
+        }
+        app.checkUpdates(UpdateChecks.Entry.HOME);
         if (!onboarding) acceptShared(intent);
         handleOverlayIntent(intent);
+    }
+
+    private void openFromOverlay(Intent intent) {
+        int version = intent.getIntExtra(EXTRA_UPDATE_VERSION, 0);
+        boolean download = intent.getBooleanExtra(EXTRA_DOWNLOAD_UPDATE, false);
+        intent.removeExtra(EXTRA_OPEN_MAIN_FROM_OVERLAY);
+        intent.removeExtra(EXTRA_UPDATE_VERSION);
+        intent.removeExtra(EXTRA_DOWNLOAD_UPDATE);
+        if (homeDialog != null) homeDialog.dismiss();
+        if (clearCacheDialog != null) clearCacheDialog.dismiss();
+        showTab(false);
+        app.updates.openHome(version, download);
+        if (updates != null) updates.automatic();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -640,7 +659,7 @@ public final class MainActivity extends Activity {
             check.addView(refresh);
             check.setOnClickListener(v -> {
                 if (UiMotion.canAnimate(refresh)) refresh.animate().rotationBy(360f).setDuration(480).start();
-                updates.check(true);
+                updates.check();
             });
         }
         String version;

@@ -17,20 +17,21 @@ import java.util.concurrent.*;
 
 final class AppUpdates {
     static final String AUTO = "auto_updates";
-    private static final String LAST = "update_last_success", SKIP = "update_skip";
-    private static final long DAY = TimeUnit.DAYS.toMillis(1);
+    static final String SKIP = "update_skip";
+    private final PocketApp app;
+    private final Runnable deliver = this::automatic;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final MainActivity host;
     private final SharedPreferences prefs;
     private final PackageInfo installed;
     private android.app.Dialog dialog;
-    private boolean active, checking, manual, closed;
+    private boolean active, closed;
     private Future<?> transfer;
     private UpdateFeed ready, pending;
-    private long attempted;
 
     AppUpdates(MainActivity host) {
         this.host = host;
+        app = PocketApp.of(host);
         prefs = host.getSharedPreferences("pocket", Context.MODE_PRIVATE);
         try {
             installed = host.getPackageManager().getPackageInfo(host.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
@@ -48,12 +49,16 @@ final class AppUpdates {
     boolean enabled() { return prefs.getBoolean(AUTO, true); }
     void setEnabled(boolean value) {
         prefs.edit().putBoolean(AUTO, value).apply();
-        if (value) automatic();
-        else if (!manual) pending = null;
+        if (value) app.checkUpdates(UpdateChecks.Entry.HOME);
+        else {
+            app.updates.disable();
+            app.changed();
+        }
     }
 
     void resume() {
         active = true;
+        app.watch(deliver);
         if (ready != null) {
             UpdateFeed update = ready;
             ready = null;
@@ -62,53 +67,30 @@ final class AppUpdates {
         } else automatic();
     }
 
+    // Focus, guide and permission callbacks only deliver an outstanding result.
     void automatic() {
-        if (!active || closed || !host.updateWindowReady() || dialog != null) return;
+        if (!active || closed || dialog != null || !host.updateWindowReady()) return;
         if (pending != null) {
             UpdateFeed update = pending;
             pending = null;
             offer(update);
             return;
         }
-        long now = System.currentTimeMillis();
-        long elapsed = now - prefs.getLong(LAST, 0);
-        if (enabled() && (elapsed < 0 || elapsed >= DAY) && (now - attempted >= 900000 || now < attempted))
-            check(false);
-    }
-
-    void check(boolean user) {
-        if (closed || dialog != null) return;
-        if (user) {
-            manual = true;
-            message("正在检查更新…");
-        }
-        if (checking) return;
-        checking = true;
-        attempted = System.currentTimeMillis();
-        worker.execute(() -> {
-            try {
-                var update = UpdateFeed.latest();
-                host.runOnUiThread(() -> checked(update));
-            } catch (Exception e) { host.runOnUiThread(() -> checked(null)); }
-        });
-    }
-
-    private void checked(UpdateFeed update) {
-        checking = false;
-        boolean requested = manual;
-        manual = false;
-        if (closed || host.isFinishing() || (!requested && !enabled())) return;
+        var result = app.updates.take();
+        if (result == null) return;
+        UpdateFeed update = result.feed();
         if (update == null) {
-            if (requested && active) failure("未能连接更新服务，请检查网络或稍后重试。", () -> check(true));
-            return;
-        }
-        prefs.edit().putLong(LAST, System.currentTimeMillis()).apply();
-        if (update.code() <= installed.getLongVersionCode()) {
-            if (requested && active) message("已是最新版本 " + version());
-        } else if (requested || prefs.getInt(SKIP, 0) != update.code()) {
-            if (active && host.updateWindowReady()) offer(update);
-            else pending = update;
-        }
+            if (result.manual()) failure("未能连接更新服务，请检查网络或稍后重试。", this::check);
+        } else if (update.code() <= installed.getLongVersionCode()) {
+            if (result.manual()) message("已是最新版本 " + version() + " · " + update.source());
+        } else if (result.download()) download(update);
+        else offer(update);
+    }
+
+    void check() {
+        if (closed || dialog != null) return;
+        message("正在检查更新…");
+        app.checkUpdates(UpdateChecks.Entry.MANUAL);
     }
 
     private void show(Confirmation next) {
@@ -213,7 +195,7 @@ final class AppUpdates {
         var drag = sheet.drag;
         Ui.gap(content,4);
         String summary = String.format(Locale.CHINA,"当前版本 %s  ·  %.1f MB",version(),update.size()/1000000.0);
-        sheet.message(summary,14);
+        sheet.message(summary + "  ·  " + update.source(),14);
         Ui.gap(content,20);
         content.addView(Ui.text(host,update.notes(),15,Ui.ink(host)));
         Ui.gap(content,12);
@@ -231,7 +213,7 @@ final class AppUpdates {
         Ui.gap(content,12);
         content.addView(Ui.pageButton(host,"稍后提醒",false,() -> drag.settle(true)));
         var skip = Ui.button(host,"忽略此版本",false,() -> {
-            prefs.edit().putInt(SKIP,update.code()).apply();
+            app.ignoreUpdate(update.code());
             drag.settle(true);
         });
         skip.setBackground(null);
@@ -333,7 +315,7 @@ final class AppUpdates {
         var bar = new ProgressBar(host, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(100);
         Ui.styleDownloadProgress(bar);
-        var label = Ui.text(host, "正在连接 GitHub…", 14, Ui.muted(host));
+        var label = Ui.text(host, "正在连接 Gitee…", 14, Ui.muted(host));
         layout.addView(bar,-1,Ui.dp(host,4));
         Ui.gap(layout,8);
         label.setGravity(Gravity.CENTER);
@@ -357,10 +339,11 @@ final class AppUpdates {
             File partial = null;
             try {
                 partial = File.createTempFile("upgrade-", ".apk", host.getCacheDir());
-                update.download(partial, percent -> host.runOnUiThread(() -> {
+                update.download(partial, (source, percent) -> host.runOnUiThread(() -> {
                     if (dialog != progress || closed || transfer == null) return;
                     UiMotion.progress(bar,percent);
-                    label.setText(percent == 100 ? "正在核验安装包…" : percent + "%");
+                    label.setText(percent == 0 ? "正在连接 " + source + "…"
+                            : source + " · " + (percent == 100 ? "正在核验安装包…" : percent + "%"));
                 }));
                 PackageInfo incoming = host.getPackageManager().getPackageArchiveInfo(
                         partial.getAbsolutePath(), PackageManager.GET_SIGNING_CERTIFICATES);
@@ -418,12 +401,12 @@ final class AppUpdates {
         Ui.gap(sheet.content,12);
         sheet.message(reason,16);
         Ui.gap(sheet.content,8);
-        var link = Ui.text(host,"前往 GitHub 发布页",14,Ui.ink(host));
+        var link = Ui.text(host,"前往 Gitee 发布页",14,Ui.ink(host));
         link.setGravity(Gravity.CENTER);
         link.setMinimumHeight(Ui.dp(host,44));
         link.setOnClickListener(v -> sheet.drag.settle(true,() -> {
             if (closed || host.isFinishing() || host.isDestroyed()) return;
-            try { host.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(UpdateFeed.RELEASES + "latest"))); }
+            try { host.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(UpdateFeed.GITEE_RELEASES + "latest"))); }
             catch (RuntimeException e) { message("未找到可用浏览器"); }
         }));
         UiMotion.press(link);
@@ -437,8 +420,9 @@ final class AppUpdates {
     }
 
     private void message(String text) { Toast.makeText(host, text, Toast.LENGTH_SHORT).show(); }
-    void pause() { active = false; }
+    void pause() { active = false; app.unwatch(deliver); }
     void close() {
+        pause();
         closed = true;
         worker.shutdownNow();
         if (dialog != null) dialog.dismiss();
