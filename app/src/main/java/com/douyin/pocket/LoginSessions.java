@@ -60,25 +60,92 @@ final class LoginSessions {
     boolean checking() { return !checks.isEmpty() || !clearing.isEmpty(); }
     int revision(String p) { return revisions.getOrDefault(p,0); }
     private final Map<String,FavoriteStore> stores = new HashMap<>();
+    private final Map<String,FavoriteImport> imports = new HashMap<>();
+    private final java.util.Set<String> attempted = new java.util.HashSet<>();
+
+    FavoriteImport importing(String platform) { return imports.get(platform); }
+
+    void attachFavorites(android.app.Activity activity) {
+        var job = imports.get(Favorites.XHS);
+        if (job != null) job.attach(activity);
+    }
+
+    private void preload(String p) {
+        if (app.exiting || clearing(p) || imports.containsKey(p) || !state(p).loggedIn()
+                || app.prefs().getBoolean("favorites_imported_"+p,false) || !attempted.add(p)) return;
+        try {
+            imports.put(p,new FavoriteImport(app,p,favorites(p),() -> imports.remove(p)));
+        } catch (RuntimeException ignored) {
+            // Foreground sync remains available if WebView is temporarily unavailable.
+            attempted.remove(p);
+        }
+    }
+
     FavoriteStore favorites(String p) {
         return stores.computeIfAbsent(p,k -> new FavoriteStore(app.getNoBackupFilesDir(),k,
                 app.prefs().getString("favorites_generation_"+k,"initial")));
     }
-    void forgetFavorites(String p) {
-        if (!Favorites.PLATFORMS.contains(p)) return;
+    private FavoriteStore detachFavorites(String p,boolean resetFolder) {
         var old = favorites(p);
         old.retire();
+        var job = imports.remove(p);
+        if (job != null) job.cancel();
+        attempted.remove(p);
         stores.remove(p);
-        app.prefs().edit().putString("favorites_generation_"+p,java.util.UUID.randomUUID().toString())
-                .remove("favorites_folder_"+p).apply();
+        var edit = app.prefs().edit().putString("favorites_generation_"+p,java.util.UUID.randomUUID().toString());
+        if (resetFolder) edit.remove("favorites_folder_"+p).remove("favorites_imported_"+p);
+        else edit.putBoolean("favorites_imported_"+p,true); // Respect an explicit clear until the next login.
+        edit.apply();
+        return old;
+    }
+
+    void forgetFavorites(String p) {
+        if (!Favorites.PLATFORMS.contains(p)) return;
+        var old = detachFavorites(p,true);
         worker.execute(old::erase);
+    }
+
+    private final java.util.List<Consumer<Boolean>> cacheCallbacks = new java.util.ArrayList<>();
+    void clearCache(Consumer<Boolean> done) {
+        cacheCallbacks.add(done);
+        if (cacheCallbacks.size()>1) return;
+        // Switch generations first. An old sync or image request cannot refill the new cache.
+        var old = new java.util.ArrayList<FavoriteStore>();
+        for (var p : PLATFORMS) old.add(detachFavorites(p,false));
+        PreviewImages.clearMemory();
+        SavedMedia.clearMemory();
+        boolean webCleared = clearWebResources();
+        worker.execute(() -> {
+            boolean success = webCleared;
+            for (var store : old) success &= store.erase();
+            boolean result = success;
+            app.main.post(() -> {
+                var callbacks = java.util.List.copyOf(cacheCallbacks);
+                cacheCallbacks.clear();
+                for (var callback : callbacks) callback.accept(result);
+            });
+        });
+    }
+
+    private boolean clearWebResources() {
+        try {
+            var web = new WebView(app);
+            try { clearWebCache(web); }
+            finally { web.destroy(); }
+            return true;
+        } catch (RuntimeException e) { return false; }
     }
     private void invalidate(String p) {
         revisions.put(p,revision(p)+1);
         forgetFavorites(p);
     }
 
-    void checkAll() { for (String p:PLATFORMS) if (due(p)) check(p,null,r -> {}); }
+    void checkAll() {
+        for (String p:PLATFORMS) {
+            if (due(p)) check(p,null,r -> {});
+            else if (!checking(p)) preload(p);
+        }
+    }
 
     void profiles(boolean manual) {
         for (String p:PLATFORMS) {
@@ -126,7 +193,12 @@ final class LoginSessions {
             completed.accept("未能清除当前平台的登录信息，请重试");
         }
     }
-    void cancelAll(){for(var check:new java.util.ArrayList<>(checks.values()))check.cancel();}
+    void cancelAll(){
+        for(var check:new java.util.ArrayList<>(checks.values()))check.cancel();
+        for (var job : imports.values()) job.cancel();
+        imports.clear();
+        attempted.clear();
+    }
     void check(String platform,WebView visible,Consumer<LoginState.Result> callback){
         String p=valid(platform);
         if (clearing(p)) return;
@@ -189,6 +261,7 @@ final class LoginSessions {
             if (visible!=null && result.loggedIn()) invalidate(platform);
             store(platform,result);
             callback.accept(result);
+            if (result.loggedIn()) preload(platform);
         }
         void cancel(){
             if(finished)return;
@@ -212,7 +285,9 @@ final class LoginSessions {
         return previous<=0||now<previous||now-previous>=24*60*60_000L;
     }
     static void trimWebCache(WebView web){
-        if(!webCacheCleanupDue(web.getContext()))return;
+        if(webCacheCleanupDue(web.getContext())) clearWebCache(web);
+    }
+    private static void clearWebCache(WebView web) {
         web.clearCache(true);
         PocketApp.of(web.getContext()).prefs().edit().putLong("web_cache_cleanup",System.currentTimeMillis()).apply();
     }

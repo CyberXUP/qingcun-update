@@ -18,6 +18,8 @@ final class SavedMedia {
     private static final LruCache<Uri, Bitmap> CACHE = new LruCache<>(48);
     private SavedMedia() {}
 
+    static void clearMemory() { CACHE.evictAll(); }
+
     static boolean open(Context context, Uri uri) {
         if (uri == null || !"content".equals(uri.getScheme())) return false;
         try {

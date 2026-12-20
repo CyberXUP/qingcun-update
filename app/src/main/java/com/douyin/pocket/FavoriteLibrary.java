@@ -46,6 +46,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     private final java.util.concurrent.ExecutorService worker = Executors.newSingleThreadExecutor();
     private Future<?> job;
     private FavoriteSource source;
+    private Runnable stopListening;
     private final LibraryMenu actions;
     private record Filter(String label,int icon) {}
     private static final Filter[] FILTERS = {
@@ -61,15 +62,19 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     private boolean busy, more, selecting, loginPending, failed, fillingSelection;
 
 
+    static String lastPlatform(PocketApp app) {
+        String last = app.prefs().getString("favorites_platform","");
+        if (Favorites.PLATFORMS.contains(last)) return last;
+        return Favorites.PLATFORMS.stream().filter(p -> app.sessions.state(p).loggedIn())
+                .findFirst().orElse(Favorites.DOUYIN);
+    }
+
     FavoriteLibrary(Activity activity, PocketApp app) {
         super(activity);
         host = activity;
         this.app = app;
         transfers = new FavoriteDownloads(app,this::filesChanged);
-        platform = Favorites.PLATFORMS.stream().filter(p -> app.sessions.state(p).loggedIn())
-                .findFirst().orElse(Favorites.DOUYIN);
-        String last = app.prefs().getString("favorites_platform",platform);
-        if (Favorites.PLATFORMS.contains(last)) platform = last;
+        platform = lastPlatform(app);
         var root = Ui.column(host);
         menu = new SettingsUi(host,root);
         root.setBackgroundColor(menu.background());
@@ -396,6 +401,8 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     private void cancelSync() {
         manualQueued = false;
         ticket++;
+        if (stopListening != null) stopListening.run();
+        stopListening = null;
         if (job != null) job.cancel(true);
         if (source != null) source.close();
         source = null;
@@ -425,6 +432,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         String wanted = restoreFolder ? app.prefs().getString("favorites_folder_"+platform,"") : folders.get(index).id();
         var store = app.sessions.favorites(platform);
         var previous = store.cached(wanted);
+        int firstScreen = Math.min(36,Math.max(12,host.getResources().getConfiguration().screenWidthDp/160*5));
         int request = ticket;
         if (previous != null) display(previous,false,true);
         else {
@@ -439,6 +447,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         }
         job = worker.submit(() -> {
             var cached = previous == null ? store.read(wanted) : previous;
+            if (cached != null && previous == null) FavoriteCovers.warm(store,cached.videos(),firstScreen);
             host.runOnUiThread(() -> {
                 if (request != ticket || !isShowing()) return;
                 if (cached == null) pull.start();
@@ -474,13 +483,34 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     }
 
     private void startSync(int request,FavoriteStore store,String wanted,FavoriteStore.Snapshot cached,boolean manual) {
+        var importing = app.sessions.importing(platform);
+        if (importing != null && !manual) {
+            stopListening = importing.listen(wanted,page -> {
+                if (request!=ticket || !isShowing() || !store.active() || !busy) return;
+                if (page == null) {
+                    // A missing or failed folder can still use the normal foreground reader.
+                    stopListening = null;
+                    startSync(request,store,wanted,store.cached(wanted),false);
+                    return;
+                }
+                if (!page.id().equals(wanted) && !(wanted.isEmpty() && page.index()==0)) return;
+                if (!page.pending()) {
+                    if (stopListening != null) stopListening.run();
+                    stopListening = null;
+                    manualQueued = busy = more = false;
+                }
+                if (!page.pending() || !hasSnapshot || page.videos().size()>=items.size())
+                    display(page,!page.pending(),false);
+            });
+            return;
+        }
         try { source = new FavoriteSource(host,platform); }
         catch (RuntimeException e) { problem(request,e); return; }
         var api = source;
         boolean backgroundXhs = isXhs() && cached != null;
         job = worker.submit(() -> {
             try {
-                var result = api.synchronize(wanted,cached,manual,front -> {
+                var result = api.synchronize(store,wanted,manual,front -> {
                     if (Thread.currentThread().isInterrupted()) return;
                     // A partial scan must never replace or reorder an already displayed XHS
                     // collection. Checkpoint a growing first import for interrupted starts.
@@ -503,10 +533,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
                     });
                 });
                 if (Thread.currentThread().isInterrupted()) return;
-                boolean persisted = true;
-                try { store.write(result); }
-                catch (java.io.IOException e) { persisted = false; }
-                boolean saved = persisted;
+                boolean saved = api.persisted;
                 host.runOnUiThread(() -> {
                     if (request != ticket || !isShowing()) return;
                     if (source != null) source.close();
@@ -551,6 +578,8 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         }
         items.clear();
         items.addAll(snapshot.videos());
+        if (!cached && (complete || first || switched))
+            FavoriteCovers.prefetch(app.sessions.favorites(platform),items,0,24);
         filter(first || switched);
         if (first && restoring != null) {
             if (restoring.selecting() && !visible.isEmpty()) {
@@ -1078,6 +1107,8 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             int size = Math.max(dp(64),grid.getColumnWidth());
             Tile tile = recycled instanceof Tile t ? t : new Tile();
             tile.bind(video,size);
+            if (i % 8 == 0 && (i >= 16 || !search.getText().toString().isEmpty() || filterMode != 0))
+                FavoriteCovers.prefetch(app.sessions.favorites(platform),visible,i+8,8);
             return tile;
         }
     }
@@ -1156,6 +1187,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         final DownloadSymbol symbol = new DownloadSymbol();
         FavoriteDownloads.Badge lastBadge;
         final ImageView cover, placeholder, kind;
+        final FavoriteSkeleton skeleton;
         FavoriteStore boundStore;
         final TextView title, badge, photoLabel;
         Tile() {
@@ -1201,6 +1233,8 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             var t = new FrameLayout.LayoutParams(-1,dp(28),Gravity.BOTTOM);
             t.setMargins(dp(10),0,dp(10),dp(10));
             addView(caption,t);
+            skeleton = new FavoriteSkeleton(host);
+            addView(skeleton,-1,-1);
             badge = Ui.text(host,"",12,0xffffffff);
             badge.setGravity(Gravity.CENTER);
             badge.setSingleLine(true);
@@ -1228,13 +1262,12 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             if (!same) {
                 setTag(video);
                 title.setText(video.title());
-                placeholder.setImageResource(video.photo() ? R.drawable.ic_broken_image : R.drawable.ic_broken_video);
                 kind.setVisibility(video.photo() ? View.GONE : View.VISIBLE);
                 photoLabel.setVisibility(video.photo() ? View.VISIBLE : View.GONE);
                 var previous = reflow.before.get(video.link().workKey());
                 var image = previous == null ? null : previous.image();
                 if (!sameWork && image != null) cover.setImageBitmap(image);
-                PreviewImages.favorite(cover,video,store,sameWork || image != null);
+                FavoriteCovers.bind(cover,placeholder,video,store,sameWork || image != null,skeleton);
             }
             selection(video,same && isAttachedToWindow(),0);
         }

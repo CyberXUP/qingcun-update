@@ -70,6 +70,25 @@ public class FavoriteStoreTest {
         assertNull(store().read(""));
         assertFalse(store().thumbnail("12345678").exists());
     }
+    @Test public void clearingCacheIsolatesLateImagesAndKeepsNewGenerationAndDownloads() throws Exception {
+        var old = store();
+        old.write(prior);
+        old.saveThumbnail("23456789",new byte[]{1});
+        var root = temp.getRoot();
+        var download = temp.newFile("saved.mp4");
+        var next = new FavoriteStore(root,"douyin","next");
+        old.retire();
+        assertFalse(old.active());
+        next.saveThumbnail("23456789",new byte[]{2});
+        assertTrue(old.erase());
+        old.saveThumbnail("23456789",new byte[]{3});
+        old.write(prior);
+        assertNull(store().read(""));
+        assertFalse(store().thumbnail("23456789").exists());
+        assertArrayEquals(new byte[]{2},java.nio.file.Files.readAllBytes(next.thumbnail("23456789").toPath()));
+        assertTrue(download.exists());
+    }
+
     @Test public void preserveTailUntilValidatedAndDropUnfavoritedAndUnavailable() throws Exception {
         var cache=store();
         cache.write(prior);

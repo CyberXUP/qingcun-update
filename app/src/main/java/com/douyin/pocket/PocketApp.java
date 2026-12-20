@@ -42,9 +42,15 @@ public final class PocketApp extends Application {
         super.onCreate(); Notices.channels(this);
         registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks(){
             public void onActivityCreated(android.app.Activity a,android.os.Bundle b){activities.add(a);}
-            public void onActivityDestroyed(android.app.Activity a){activities.remove(a);}
+            public void onActivityDestroyed(android.app.Activity a){
+                activities.remove(a);
+                if (a instanceof MainActivity) sessions.attachFavorites(favoriteHost());
+            }
             public void onActivityStarted(android.app.Activity a){}
-            public void onActivityResumed(android.app.Activity a){resumedActivities.add(a);}
+            public void onActivityResumed(android.app.Activity a){
+                resumedActivities.add(a);
+                if (a instanceof MainActivity) sessions.attachFavorites(a);
+            }
             public void onActivityPaused(android.app.Activity a){resumedActivities.remove(a);}
             public void onActivityStopped(android.app.Activity a){}
             public void onActivitySaveInstanceState(android.app.Activity a,android.os.Bundle b){}
@@ -180,6 +186,14 @@ public final class PocketApp extends Application {
     static final String[] CODECS={"H.264","H.265","AV1"};
     static final long RESOLVE_TIMEOUT_MS=90_000L;
     public int queued() { return queue.size(); }
+    android.app.Activity favoriteHost() {
+        for (int i=activities.size()-1;i>=0;i--) {
+            var a = activities.get(i);
+            if (a instanceof MainActivity && !a.isFinishing() && !a.isDestroyed()) return a;
+        }
+        return null;
+    }
+
     boolean hasResumedActivity() { return !resumedActivities.isEmpty(); }
     boolean wasSaved(MediaInfo info) { return info != null && prefs().contains("saved:" + info.key()); }
     boolean albumSelectionWasSaved(MediaInfo info, int[] selection) {

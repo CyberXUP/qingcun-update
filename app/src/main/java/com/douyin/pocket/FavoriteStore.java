@@ -32,6 +32,10 @@ final class FavoriteStore {
         @Override protected boolean removeEldestEntry(Map.Entry<String,Snapshot> entry) { return size()>3; }
     };
     private volatile boolean retired;
+    // Only a fully verified account scan can exclude an ID by absence.
+    private Set<File> members;
+    private final Set<File> unavailable = new HashSet<>();
+    final java.util.concurrent.locks.ReentrantLock scan = new java.util.concurrent.locks.ReentrantLock();
 
     FavoriteStore(File root,String platform,String generation) {
         this.platform = platform;
@@ -43,12 +47,28 @@ final class FavoriteStore {
         return new File(dir,"list-"+id+".json");
     }
 
-    synchronized Snapshot cached(String id) { return retired ? null : recent.get(id); }
+    // Bilibili's first actual folder has a numeric ID, even on the very first visit.
+    private String preferred(String id) {
+        if (!id.isEmpty() || !Favorites.BILI.equals(platform)) return id;
+        for (var snapshot : recent.values()) {
+            if (!snapshot.folders().isEmpty()) return snapshot.folders().get(0).id();
+        }
+        return id;
+    }
+
+    synchronized Snapshot cached(String id) { return retired ? null : recent.get(preferred(id)); }
 
     Snapshot read(String id) {
         var hit = cached(id);
         if (hit != null || retired) return hit;
         try {
+            if (id.isEmpty() && Favorites.BILI.equals(platform)) {
+                File pointer = new File(dir,"first");
+                if (pointer.isFile()) {
+                    String first = new String(Files.readAllBytes(pointer.toPath()),java.nio.charset.StandardCharsets.US_ASCII);
+                    if (first.matches("[0-9]{1,25}")) return read(first);
+                }
+            }
             var data = new JSONObject(new String(Files.readAllBytes(file(id).toPath()),java.nio.charset.StandardCharsets.UTF_8));
             var folders = new ArrayList<Favorites.Folder>();
             var names = data.getJSONArray("folders");
@@ -133,13 +153,15 @@ final class FavoriteStore {
                 Files.move(temp,file(id).toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
                 recent.put(id,snapshot);
             }
+            if (Favorites.BILI.equals(platform) && snapshot.index()==0) {
+                Files.write(new File(dir,"first").toPath(),id.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            }
             if (snapshot.pending()) return;
-            trimThumbnails();
             Set<String> keep = new HashSet<>();
             for (var f : snapshot.folders()) keep.add(f.id());
             keep.add(id);
             synchronized (this) { recent.keySet().retainAll(keep); }
-            var files = dir.listFiles();
+            var files = dir.listFiles((parent,name) -> name.startsWith("list-"));
             if (files != null) for (var f : files) {
                 String name = f.getName();
                 if (name.matches("list-[0-9]*\\.json") && !keep.contains(name.substring(5,name.length()-5))) f.delete();
@@ -147,34 +169,86 @@ final class FavoriteStore {
         } finally { Files.deleteIfExists(temp); }
     }
 
+    boolean active() { return !retired; }
+
     // Keep small previews for cold starts, never the signed source URL.
     File thumbnail(String videoId) {
         if (retired || !videoId.matches("[a-zA-Z0-9]{1,25}")) return null;
-        return new File(dir,"thumb-"+videoId+".jpg");
+        return new File(dir,"thumb-"+videoId+".webp");
+    }
+
+    // Only called by workers. Existing JPEG previews remain readable without a redownload.
+    private File legacy(File file) {
+        return new File(dir,file.getName().replace(".webp",".jpg"));
+    }
+
+    File existing(File file) {
+        return file.length()>0 ? file : legacy(file);
     }
 
     void saveThumbnail(String videoId,byte[] bytes) throws IOException {
         var target = thumbnail(videoId);
-        if (target == null || bytes.length == 0 || bytes.length > 96*1024) return;
+        if (!allows(target) || bytes.length == 0 || bytes.length > 256*1024) return;
         Files.createDirectories(dir.toPath());
         var temp = Files.createTempFile(dir.toPath(),"thumb-", ".tmp");
         try {
             Files.write(temp,bytes);
-            if (!retired) Files.move(temp,target.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            synchronized (this) {
+                if (allows(target)) Files.move(temp,target.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            }
         } finally { Files.deleteIfExists(temp); }
     }
 
-    private void trimThumbnails() {
-        File[] thumbnails = dir.listFiles((parent,name) -> name.startsWith("thumb-") && name.endsWith(".jpg"));
-        if (thumbnails == null || thumbnails.length<=480) return;
-        Arrays.sort(thumbnails,Comparator.comparingLong(File::lastModified));
-        for (int i=0;i<thumbnails.length-400;i++) thumbnails[i].delete();
+    synchronized boolean allows(File file) {
+        return !retired && file != null && !unavailable.contains(file) && (members == null || members.contains(file));
+    }
+
+    // Only fresh platform data may bring a removed work back, never a cached view binding.
+    synchronized void observe(File file) {
+        if (retired || file == null) return;
+        unavailable.remove(file);
+        if (members != null) members.add(file);
+    }
+
+    // Also gates queued, decoded and in-flight images. Never infer deletion from an
+    // incomplete folder, an expired URL, a failed request or an incremental probe.
+    void reconcile(Set<File> live,Set<String> invalid,boolean complete,java.util.function.Consumer<File> evict) {
+        if (retired || Thread.currentThread().isInterrupted()) return;
+        Set<File> gone = new HashSet<>();
+        synchronized (this) {
+            if (retired || Thread.currentThread().isInterrupted()) return;
+            if (complete) {
+                members = new HashSet<>(live);
+                unavailable.clear();
+            }
+            for (String id : invalid) {
+                File file = thumbnail(id);
+                if (file != null && !live.contains(file)) {
+                    unavailable.add(file);
+                    gone.add(file);
+                }
+            }
+        }
+        // Set the admission rule before listing files so late writes cannot slip through.
+        if (complete) {
+            File[] files = dir.listFiles((d,n) -> n.startsWith("thumb-") && (n.endsWith(".jpg") || n.endsWith(".webp")));
+            if (files != null) for (var file : files) {
+                var key = new File(dir,file.getName().replace(".jpg",".webp"));
+                if (!live.contains(key)) gone.add(key);
+            }
+        }
+        for (var file : gone) {
+            if (retired) return;
+            evict.accept(file);
+            file.delete();
+            legacy(file).delete();
+        }
     }
 
     synchronized void retire() { retired = true; recent.clear(); }
-    void erase() {
+    boolean erase() {
         File[] files = dir.listFiles();
         if (files != null) for (File file : files) file.delete();
-        dir.delete();
+        return dir.delete() || !dir.exists();
     }
 }

@@ -1,6 +1,8 @@
 package com.douyin.pocket;
 
 import android.app.Activity;
+import android.content.Context;
+import java.util.function.Consumer;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.WebResourceRequest;
@@ -23,7 +25,7 @@ final class FavoriteSource implements Favorites.Reader, AutoCloseable {
     private WebView web;
     private volatile boolean closed;
 
-    FavoriteSource(Activity host, String platform) {
+    FavoriteSource(Context host, String platform) {
         this.platform = platform;
         bili = Favorites.BILI.equals(platform);
         if (bili) return;
@@ -55,13 +57,84 @@ final class FavoriteSource implements Favorites.Reader, AutoCloseable {
         web.loadUrl(HOME);
     }
 
-    FavoriteStore.Snapshot synchronize(String wanted,FavoriteStore.Snapshot cached,boolean manual,
-            java.util.function.Consumer<FavoriteStore.Snapshot> first) throws Exception {
-        if (Favorites.XHS.equals(platform)) return XhsFavorites.read(this::xhsStep,cached,first);
-        return new Favorites(platform,this).synchronize(wanted,cached,manual,first);
+    private void checkActive(FavoriteStore store) {
+        if (closed || !store.active() || Thread.currentThread().isInterrupted())
+            throw new java.util.concurrent.CancellationException();
     }
 
-    private void openXhs(Activity host) {
+    private boolean verifiedEnd;
+
+    private FavoriteStore.Snapshot readXhs(FavoriteStore store,FavoriteStore.Snapshot cached,
+            Consumer<FavoriteStore.Snapshot> first,FavoriteCovers.Batch batch) throws Exception {
+        var result = XhsFavorites.read(this::xhsStep,cached,first,batch::add,() -> verifiedEnd = true);
+        checkActive(store);
+        // A quiet bottom can be a stalled page. Only an explicit count/end authorizes pruning.
+        batch.reconcile(java.util.Set.of(),verifiedEnd);
+        return result;
+    }
+
+    // Serialize commits per login, including when a screen sync was already under way.
+    FavoriteStore.Snapshot synchronize(FavoriteStore store,String wanted,boolean manual,
+            Consumer<FavoriteStore.Snapshot> first) throws Exception {
+        store.scan.lockInterruptibly();
+        try {
+            checkActive(store);
+            var batch = new FavoriteCovers.Batch(store);
+            var cached = store.read(wanted);
+            FavoriteStore.Snapshot result;
+            if (Favorites.XHS.equals(platform)) {
+                result = readXhs(store,cached,first,batch);
+            } else {
+                var reader = new Favorites(platform,this,batch::add,group -> saveGroup(store,group));
+                result = reader.synchronize(wanted,cached,manual,first);
+                checkActive(store);
+                batch.reconcile(reader.unavailable,reader.completeAccount);
+            }
+            try { store.write(result); }
+            catch (IOException e) { persisted = false; }
+            return result;
+        } finally { store.scan.unlock(); }
+    }
+
+    boolean persisted = true;
+
+    private void saveGroup(FavoriteStore store,FavoriteStore.Snapshot group) {
+        checkActive(store);
+        try { store.write(group); }
+        catch (IOException e) { persisted = false; }
+    }
+
+    CompletableFuture<Boolean> importAll(FavoriteStore store,String wanted,
+                                          Consumer<FavoriteStore.Snapshot> publish) throws Exception {
+        store.scan.lockInterruptibly();
+        try {
+            checkActive(store);
+            var batch = new FavoriteCovers.Batch(store);
+            Consumer<FavoriteStore.Snapshot> done = snapshot -> {
+                saveGroup(store,snapshot);
+                publish.accept(snapshot);
+            };
+            Consumer<FavoriteStore.Snapshot> first = snapshot -> {
+                checkActive(store);
+                if (!snapshot.pending()) return;
+                var previous = store.read(snapshot.id());
+                if (previous != null && !previous.pending()) return;
+                store.checkpoint(snapshot);
+                done.accept(snapshot);
+            };
+            if (Favorites.XHS.equals(platform)) {
+                done.accept(readXhs(store,store.read(""),first,batch));
+            } else {
+                var reader = new Favorites(platform,this,batch::add,done);
+                reader.synchronizeAll(store,wanted,first,done);
+                checkActive(store);
+                batch.reconcile(reader.unavailable,reader.completeAccount);
+            }
+            return batch.finish();
+        } finally { store.scan.unlock(); }
+    }
+
+    private void openXhs(Context host) {
         web = new WebView(host);
         LoginSessions.configure(web);
         // The site's card grid uses viewport dimensions and lazy loading. Give it a real
@@ -81,9 +154,24 @@ final class FavoriteSource implements Favorites.Reader, AutoCloseable {
                 if (request.isForMainFrame()) ready.completeExceptionally(new IOException());
             }
         });
-        android.view.ViewGroup content = host.findViewById(android.R.id.content);
-        content.addView(web,0,new android.view.ViewGroup.LayoutParams(-1,-1));
+        if (host instanceof Activity activity) {
+            attach(activity);
+        } else {
+            // Login may return directly to the overlay. Never retain the finishing login page.
+            var size = host.getResources().getDisplayMetrics();
+            web.measure(android.view.View.MeasureSpec.makeMeasureSpec(size.widthPixels,android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(size.heightPixels,android.view.View.MeasureSpec.EXACTLY));
+            web.layout(0,0,size.widthPixels,size.heightPixels);
+        }
         web.loadUrl(LoginSessions.home(platform));
+    }
+
+    void attach(Activity host) {
+        if (web == null || !Favorites.XHS.equals(platform)) return;
+        android.view.ViewGroup content = host == null ? null : host.findViewById(android.R.id.content);
+        if (web.getParent()==content) return;
+        if (web.getParent() instanceof android.view.ViewGroup old) old.removeView(web);
+        if (content != null) content.addView(web,0,new android.view.ViewGroup.LayoutParams(-1,-1));
     }
 
     private JSONObject xhsStep() throws Exception {

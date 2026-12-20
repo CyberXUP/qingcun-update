@@ -21,6 +21,12 @@ final class XhsFavorites {
 
     static FavoriteStore.Snapshot read(Reader reader, FavoriteStore.Snapshot cached,
                                        Consumer<FavoriteStore.Snapshot> front) throws Exception {
+        return read(reader,cached,front,page -> {},() -> {});
+    }
+
+    static FavoriteStore.Snapshot read(Reader reader,FavoriteStore.Snapshot cached,
+                                       Consumer<FavoriteStore.Snapshot> front,
+                                       Consumer<List<Favorites.Video>> covers,Runnable verifiedEnd) throws Exception {
         var notes = new LinkedHashMap<String,Favorites.Video>();
         int published = 0, idle = 0, stableBottom = 0, expected = -1;
         String phase = "", lastBottom = "";
@@ -36,21 +42,29 @@ final class XhsFavorites {
                 stableBottom = 0;
                 continue;
             }
-            if ("empty".equals(state) && notes.isEmpty()) return new FavoriteStore.Snapshot(ALL,0,List.of());
+            if ("empty".equals(state) && notes.isEmpty()) {
+                verifiedEnd.run();
+                return new FavoriteStore.Snapshot(ALL,0,List.of());
+            }
             if (!"list".equals(state)) throw incomplete();
             var cards = page.getJSONArray("cards");
             int before = notes.size();
+            var fresh = new java.util.ArrayList<Favorites.Video>();
             for (int k = 0; k < cards.length(); k++) {
                 var note = parse(cards.getJSONObject(k));
-                notes.put(note.link().workKey(),note);
+                var previous = notes.put(note.link().workKey(),note);
+                if (previous == null || previous.cover().isEmpty()) fresh.add(note);
             }
+            covers.accept(fresh);
             if (notes.size() > before) idle = 0;
             if (notes.isEmpty()) throw incomplete();
             int total = page.optInt("total",-1);
             if (total > 0) expected = total;
             if (expected > 0 && notes.size() > expected) expected = -1;
-            if (notes.size() == expected || page.optBoolean("end") && expected < 0)
+            if (notes.size() == expected || page.optBoolean("end") && expected < 0) {
+                verifiedEnd.run();
                 return new FavoriteStore.Snapshot(ALL,0,List.copyOf(notes.values()));
+            }
 
             // Let lazy loading settle for several polls. A scroll, a new card or a live
             // loading indicator starts the wait over. Never infer completion from timeout.
@@ -166,7 +180,11 @@ final class XhsFavorites {
             }
             if (!url) { missing = true; continue; }
             const img = row.querySelector('.cover img,img.cover,picture img,img:not(.avatar)');
-            const cover = img?.currentSrc || img?.src || img?.dataset.src || '';
+            const variants = (img?.srcset || '').split(',').map(v => v.trim().split(/ +/))
+                .filter(([u,w]) => u.startsWith('https://') && /^[0-9]+w$/.test(w) && parseInt(w) <= 640)
+                .sort((a,b) => Math.abs(parseInt(a[1])-240) - Math.abs(parseInt(b[1])-240));
+            const cover = variants[0]?.[0] || [img?.dataset.src,img?.currentSrc,img?.src]
+                .find(u => u?.startsWith('https://')) || '';
             const title = (row.querySelector('.title,.note-title')?.textContent || img?.alt || '').trim().slice(0,300);
             const author = (row.querySelector('.author .name,.author-name,.nickname,.author-wrapper .name')?.textContent || '').trim().slice(0,100);
             const video = !!row.querySelector('video,.play-icon,.video-icon,.play-icon-container,[class*=video-play],use[href*=play]');

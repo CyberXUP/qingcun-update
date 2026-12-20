@@ -54,6 +54,7 @@ public final class MainActivity extends Activity {
     private View qualityControls;
     private EditText input;
     private android.app.Dialog homeDialog;
+    private Confirmation clearCacheDialog;
     private Detail detail;
     private enum Detail { APPEARANCE, ACCOUNTS, GESTURES }
     private boolean onSettings, onboarding;
@@ -254,6 +255,7 @@ public final class MainActivity extends Activity {
         if (drawer != null && drawer.getParent() != null) return;
         drawer = new HomeDrawer(this,this::openLibrary,() -> openFavorites(null),() -> showTab(true,true));
         drawer.open(stage);
+        FavoriteCovers.prepareLastFolder(app);
     }
 
     private void openFavorites(FavoriteLibrary.State state) {
@@ -619,6 +621,13 @@ public final class MainActivity extends Activity {
         var links = preferences.group(null);
         preferences.link(links,"悬浮外观",() -> settingsDetail(true));
         preferences.link(links,"平台登录",() -> settingsDetail(false));
+        var clearCache = preferences.row(links,"清除缓存");
+        var bin = new ImageView(this);
+        bin.setImageResource(R.drawable.ic_clear_link);
+        bin.setColorFilter(Ui.muted(this));
+        bin.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        clearCache.addView(bin,Ui.dp(this,20),Ui.dp(this,20));
+        clearCache.setOnClickListener(this::confirmClearCache);
 
         if (UpdateFeed.APP.equals(getPackageName())) {
             updates = new AppUpdates(this);
@@ -660,6 +669,24 @@ public final class MainActivity extends Activity {
         source.setPadding(0,Ui.dp(this,24),0,Ui.dp(this,16));
         source.setText(caption);
         source.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+    }
+
+    private void confirmClearCache(View row) {
+        if (clearCacheDialog != null) return;
+        var dialog = new Confirmation(this,"清除缓存？",
+                "将清除本地收藏列表、封面和网页缓存。下次打开收藏夹时会重新同步。平台收藏、登录状态、已下载文件和下载记录都会保留。");
+        clearCacheDialog = dialog;
+        dialog.setOnDismissListener(d -> clearCacheDialog = null);
+        dialog.action("清除缓存",Ui.Tone.DESTRUCTIVE,() -> {
+            row.setEnabled(false);
+            app.sessions.clearCache(success -> {
+                if (isDestroyed() || isFinishing()) return;
+                row.setEnabled(true);
+                Toast.makeText(this,success ? "缓存已清除" : "部分缓存未能清除，请重试",Toast.LENGTH_SHORT).show();
+            });
+        });
+        dialog.cancelButton();
+        dialog.show();
     }
 
     private TextView small(String text) {
@@ -889,6 +916,7 @@ public final class MainActivity extends Activity {
         if (tabMotion != null) { tabMotion.removeAllListeners(); tabMotion.cancel(); }
         if (library != null) library.dismiss();
         if (accounts != null) accounts.close();
+        if (clearCacheDialog != null) clearCacheDialog.dismiss();
         if (homeDialog != null) homeDialog.dismiss();
         if (updates != null) updates.close();
         if (douyinDialog != null) {

@@ -21,7 +21,10 @@ final class PreviewImages {
     };
 
     private PreviewImages() {}
-    static void clearMemory() { CACHE.evictAll(); }
+    static void clearMemory() {
+        CACHE.evictAll();
+        FavoriteCovers.clearMemory();
+    }
 
     static void load(ImageView view, String url, String referer) {
         view.setImageDrawable(null);
@@ -32,49 +35,10 @@ final class PreviewImages {
         loadImage(view,url,referer,true);
     }
 
-    static void favorite(ImageView view, Favorites.Video video, FavoriteStore store,boolean sameWork) {
-        if (!sameWork) view.setImageDrawable(null);
-        String url = video.cover();
-        String id = video.link().videoId();
-        var file = store.thumbnail(id);
-        if (file == null) return;
-        var token = new Object();
-        view.setTag(token);
-        var cached = url.isBlank() ? null : CACHE.get(url);
-        if (cached != null) {
-            view.setImageBitmap(cached);
-            return;
-        }
-        var target = new WeakReference<>(view);
-        boolean showLocal = view.getDrawable() == null;
-        WORKERS.execute(() -> {
-            if (target.get() == null || store.thumbnail(id)==null) return;
-            if (showLocal && file.isFile()) {
-                var image = BitmapFactory.decodeFile(file.getPath());
-                if (image != null) MAIN.post(() -> {
-                    var v = target.get();
-                    if (v != null && v.getTag()==token) v.setImageBitmap(image);
-                });
-            }
-            if (url.isBlank()) return;
-            try {
-                var image = read(url,video.link().referer(),video.link().platform());
-                if (image == null || store.thumbnail(id)==null) return;
-                CACHE.put(url,image);
-                MAIN.post(() -> {
-                    var v = target.get();
-                    if (v == null || v.getTag()!=token) return;
-                    boolean enter = v.getDrawable()==null;
-                    v.setImageBitmap(image);
-                    if (enter && UiMotion.canAnimate(v)) UiMotion.enter(v,0);
-                });
-                float scale = Math.min(1f,320f/Math.max(image.getWidth(),image.getHeight()));
-                Bitmap thumb = Bitmap.createScaledBitmap(image,Math.max(1,Math.round(image.getWidth()*scale)),
-                        Math.max(1,Math.round(image.getHeight()*scale)),true);
-                var bytes = new ByteArrayOutputStream();
-                if (thumb.compress(Bitmap.CompressFormat.JPEG,80,bytes)) store.saveThumbnail(id,bytes.toByteArray());
-            } catch (java.io.IOException | IllegalArgumentException ignored) {}
-        });
+    // Called on a worker. A hit here still needs a durable, account-scoped thumbnail.
+    static Bitmap cover(Favorites.Video video) throws java.io.IOException {
+        var image = CACHE.get(video.cover());
+        return image != null ? image : read(video.thumbnailUrl(),video.link().referer(),video.link().platform(),true);
     }
 
     static void avatar(ImageView view, String url, String referer) {
@@ -94,7 +58,7 @@ final class PreviewImages {
             if (target.get() == null) return;
             Bitmap image = cache ? CACHE.get(url) : null;
             if (image == null) {
-                try { image = read(url, referer, platform); }
+                try { image = read(url, referer, platform,false); }
                 catch (java.io.IOException | IllegalArgumentException ignored) { return; }
                 if (image == null) return;
                 if (cache) CACHE.put(url, image);
@@ -110,7 +74,8 @@ final class PreviewImages {
         });
     }
 
-    private static Bitmap read(String url, String referer, String platform) throws java.io.IOException {
+    private static Bitmap read(String url,String referer,String platform,boolean thumbnail) throws java.io.IOException {
+        int limit = thumbnail ? 1024*1024 : LIMIT;
         for (int redirects = 0; redirects < 5; redirects++) {
             URI uri = NetworkTargets.media(url, platform, false);
             var connection = (HttpURLConnection) uri.toURL().openConnection();
@@ -127,28 +92,28 @@ final class PreviewImages {
                     url = uri.resolve(next).toString();
                     continue;
                 }
-                if (code != 200 || connection.getContentLengthLong() > LIMIT) return null;
+                if (code != 200 || connection.getContentLengthLong() > limit) return null;
                 try (var source = connection.getInputStream(); var data = new ByteArrayOutputStream()) {
                     byte[] buffer = new byte[16_384];
                     int read;
                     while ((read = source.read(buffer)) != -1) {
-                        if (data.size() + read > LIMIT) return null;
+                        if (data.size() + read > limit) return null;
                         data.write(buffer, 0, read);
                     }
-                    return decode(data.toByteArray());
+                    return decode(data.toByteArray(),thumbnail ? 480 : 1024);
                 }
             } finally { connection.disconnect(); }
         }
         return null;
     }
 
-    private static Bitmap decode(byte[] bytes) {
+    private static Bitmap decode(byte[] bytes,int maxEdge) {
         var options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
         if (options.outWidth <= 0 || options.outHeight <= 0) return null;
         options.inSampleSize = 1;
-        while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 1024) options.inSampleSize *= 2;
+        while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > maxEdge) options.inSampleSize *= 2;
         options.inJustDecodeBounds = false;
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
     }

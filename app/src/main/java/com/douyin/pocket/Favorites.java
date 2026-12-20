@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -22,6 +23,12 @@ final class Favorites {
     record Folder(String id, String name) {}
     record Video(ShareLink link, String title, String author, String cover,boolean photo) {
         Video(ShareLink link,String title,String author,String cover) { this(link,title,author,cover,false); }
+        String thumbnailUrl() {
+            // Apply Bilibili's resize only to bare CDN paths, never to signed or pre-sized URLs.
+            if (BILI.equals(link.platform()) && cover.matches("(?i)https://[a-z0-9.-]+[.]hdslb[.]com/[^?@#]+[.](jpg|jpeg|png|webp)"))
+                return cover+"@240w_240h.webp";
+            return cover;
+        }
         boolean matches(String q) {
             return q.isEmpty() || (title + " " + author).toLowerCase(java.util.Locale.ROOT).contains(q);
         }
@@ -37,7 +44,19 @@ final class Favorites {
 
     private final boolean bili;
     private final Reader reader;
+    private final Consumer<List<Video>> covers;
+    private final Consumer<FavoriteStore.Snapshot> groupReady;
+    final Set<String> unavailable = new LinkedHashSet<>();
+    boolean completeAccount;
+
     Favorites(String platform, Reader reader) {
+        this(platform,reader,page -> {},group -> {});
+    }
+
+    Favorites(String platform,Reader reader,Consumer<List<Video>> covers,
+              Consumer<FavoriteStore.Snapshot> groupReady) {
+        this.covers = covers;
+        this.groupReady = groupReady;
         if (!BILI.equals(platform) && !DOUYIN.equals(platform)) throw new IllegalArgumentException();
         bili = BILI.equals(platform);
         this.reader = reader;
@@ -146,21 +165,26 @@ final class Favorites {
             Video video = bili ? biliVideo(row) : douyinVideo(row);
             if (video != null) videos.add(video);
         }
-        return new Page(videos, next(data, bili, cursor));
+        String following = next(data,bili,cursor);
+        covers.accept(videos);
+        return new Page(videos,following);
     }
 
     private static String name(JSONObject row, String key) {
         return row == null ? "" : row.optString(key, "").strip();
     }
 
-    private static Video biliVideo(JSONObject item) {
-        if (item.optInt("type") != 2 || (item.optInt("attr") & 1) != 0) return null;
+    private Video biliVideo(JSONObject item) {
+        if (item.optInt("type") != 2) return null;
         String vid = name(item, "bvid");
         if (vid.isEmpty()) vid = name(item, "bv_id");
         if (vid.isEmpty() && name(item, "id").matches("[1-9][0-9]*")) vid = "av" + name(item, "id");
         if (!vid.matches("BV[0-9A-Za-z]{10}|av[0-9]{1,20}")) return null;
         String title = name(item, "title");
-        if (title.equals("已失效视频")) return null;
+        if ((item.optInt("attr") & 1) != 0 || title.equals("已失效视频")) {
+            unavailable.add(vid);
+            return null;
+        }
         String cover = name(item, "cover").replaceFirst("^http://", "https://");
         if (cover.startsWith("//")) cover = "https:" + cover;
         return new Video(ShareLink.fromUrl("https://www.bilibili.com/video/" + vid),
@@ -171,7 +195,39 @@ final class Favorites {
         return photo ? ShareLink.fromUrl("https://www.douyin.com/note/" + id) : ShareLink.ofId(id);
     }
 
-    private static Video douyinVideo(JSONObject row) throws IOException {
+    // Choose only supplied static previews. Never rewrite a signed URL or fall back to
+    // a dynamic cover, original video frame or the full-size photo download endpoint.
+    private static String preview(JSONObject asset) {
+        if (asset == null) return "";
+        String thumb = previewUrls(asset.optJSONArray("thumb_url_list"));
+        if (!thumb.isEmpty()) return thumb;
+        return previewUrls(asset.optJSONArray("url_list"));
+    }
+
+    private static String previewUrls(JSONArray urls) {
+        if (urls == null) return "";
+        String best = "";
+        int rank = Integer.MAX_VALUE;
+        for (int i=0;i<urls.length();i++) {
+            String url = urls.optString(i,"");
+            if (!url.startsWith("https://") && !url.startsWith("http://")) continue;
+            String path = url.split("[?]",2)[0];
+            var size = DIMENSIONS.matcher(path);
+            int score = 1000;
+            if (size.find()) {
+                int edge = Math.max(Integer.parseInt(size.group(1)),Integer.parseInt(size.group(2)));
+                if (edge > 640) continue;
+                score = Math.abs(edge-240);
+            }
+            if (score < rank) { rank = score; best = url; }
+        }
+        return best;
+    }
+
+    private static final java.util.regex.Pattern DIMENSIONS = java.util.regex.Pattern.compile(
+            "(?<![0-9])([0-9]{2,4})[xX:]([0-9]{2,4})(?![0-9])");
+
+    private Video douyinVideo(JSONObject row) throws IOException {
         JSONObject item = row.optJSONObject("aweme_info");
         if (row.has("aweme_info") && row.isNull("aweme_info")) return null;
         if (item == null) item = row;
@@ -183,23 +239,24 @@ final class Favorites {
         boolean photo = images != null || item.optInt("aweme_type") == 68;
         JSONObject status = item.optJSONObject("status");
         if (status != null && (status.optBoolean("is_delete") || status.optInt("is_delete") == 1
-                || status.optBoolean("is_prohibited") || status.optInt("is_prohibited") == 1)) return null;
+                || status.optBoolean("is_prohibited") || status.optInt("is_prohibited") == 1)) {
+            unavailable.add(aid);
+            return null;
+        }
         String cover = "";
         JSONObject video = item.optJSONObject("video");
         if (video != null) {
-            for (String key : List.of("cover", "origin_cover", "dynamic_cover")) {
-                JSONObject asset = video.optJSONObject(key);
-                JSONArray urls = asset == null ? null : asset.optJSONArray("url_list");
-                if (urls != null && !urls.optString(0, "").isEmpty()) {
-                    cover = urls.optString(0);
-                    break;
-                }
+            for (String key : List.of("thumbnail","small_cover","cover")) {
+                cover = preview(video.optJSONObject(key));
+                if (!cover.isEmpty()) break;
             }
         }
         if (images != null) {
             var first = images.optJSONObject(0);
-            var urls = first == null ? null : first.optJSONArray("url_list");
-            if (urls != null && !urls.optString(0,"").isBlank()) cover = urls.optString(0);
+            String small = first == null ? "" : preview(first.optJSONObject("thumbnail"));
+            if (small.isEmpty() && first != null) small = previewUrls(first.optJSONArray("thumb_url_list"));
+            if (!small.isEmpty()) cover = small;
+            else if (cover.isEmpty()) cover = preview(first);
         }
         String title = name(item, "desc");
         return new Video(douyinLink(aid,photo), title.isEmpty() ? (photo ? "抖音图文" : "抖音视频 " + aid) : title,
@@ -250,7 +307,39 @@ final class Favorites {
 
     FavoriteStore.Snapshot synchronize(String wanted,FavoriteStore.Snapshot cached,boolean manual,
                                        java.util.function.Consumer<FavoriteStore.Snapshot> first) throws Exception {
+        return synchronize(folders(),wanted,cached,manual,first);
+    }
+
+    // Fetch the directory just once. Douyin reconciles its named groups inside the global
+    // scan. Bilibili has no equivalent global list, so walk each folder independently.
+    void synchronizeAll(FavoriteStore store,String wanted,Consumer<FavoriteStore.Snapshot> first,
+                        Consumer<FavoriteStore.Snapshot> done) throws Exception {
         var available = folders();
+        if (!bili || available.isEmpty()) {
+            done.accept(synchronize(available,"",store.read(""),true,first));
+            completeAccount = true;
+            return;
+        }
+        var order = new ArrayList<>(available);
+        order.sort(java.util.Comparator.comparing(f -> !f.id().equals(wanted)));
+        Exception failed = null;
+        for (var folder : order) {
+            if (!store.active() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            try {
+                done.accept(synchronize(available,folder.id(),store.read(folder.id()),true,first));
+            } catch (LoginRequired | InterruptedException e) {
+                throw e;
+            } catch (Exception e) {
+                // A broken folder must not prevent later folders from being cached.
+                failed = e;
+            }
+        }
+        if (failed != null) throw failed;
+        completeAccount = true;
+    }
+
+    private FavoriteStore.Snapshot synchronize(List<Folder> available,String wanted,FavoriteStore.Snapshot cached,
+                                       boolean manual,Consumer<FavoriteStore.Snapshot> first) throws Exception {
         if (cached != null && cached.folders().size() > (bili ? 0 : 1) && available.size() == (bili ? 0 : 1))
             throw invalid();
         if (available.isEmpty()) return new FavoriteStore.Snapshot(available,0,List.of());
@@ -281,6 +370,7 @@ final class Favorites {
             for (var v : combined.values()) stream.ids.add(v.link().workKey());
         }
         boolean resuming = combined.size()>head.videos().size();
+        boolean resumingFromCheckpoint = resuming;
         while (cursor != null) {
             if (!verified && (cached == null || combined.size() >= cached.ordered()))
                 first.accept(checkpoint(available,index,combined,cursor,combined.size()));
@@ -299,7 +389,8 @@ final class Favorites {
             cursor = page.next();
         }
         int ordered = combined.size();
-        if (global && ordered==0 && cached != null && !cached.videos().isEmpty()) throw invalid();
+        if (global && ordered==0 && cached != null && !cached.videos().isEmpty()
+                && !cached.videos().stream().allMatch(v -> unavailable.contains(idOf(v)))) throw invalid();
         if (global && available.size()>1) {
             // Publish the feed before checking groups. A failed group must not hide the feed.
             if (!verified && ordered>0) {
@@ -307,15 +398,27 @@ final class Favorites {
                 if (cached != null) for (var v : cached.videos()) visible.putIfAbsent(idOf(v),v);
                 first.accept(checkpoint(available,index,visible,"",ordered));
             }
-            for (var group : available) {
-                if (group.id().isEmpty()) continue;
-                var pages = new Pages(group);
+            Exception failed = null;
+            for (int i=1;i<available.size();i++) {
+                var pages = new Pages(available.get(i));
                 int before = combined.size();
-                for (var v : finish(pages,pages.load())) combined.putIfAbsent(idOf(v),v);
+                List<Video> members;
+                try {
+                    members = finish(pages,pages.load());
+                } catch (LoginRequired | InterruptedException e) {
+                    throw e;
+                } catch (Exception e) {
+                    failed = e;
+                    continue;
+                }
+                groupReady.accept(new FavoriteStore.Snapshot(available,i,members));
+                for (var v : members) combined.putIfAbsent(idOf(v),v);
                 if (!verified && combined.size()>before)
                     first.accept(checkpoint(available,index,combined,"",ordered));
             }
+            if (failed != null) throw failed;
         }
+        completeAccount = !resumingFromCheckpoint && (global || bili && available.size()==1);
         var result = List.copyOf(combined.values());
         var past = new LinkedHashSet<String>();
         if (cached != null) {
