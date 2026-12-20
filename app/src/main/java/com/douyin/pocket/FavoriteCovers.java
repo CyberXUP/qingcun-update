@@ -84,7 +84,12 @@ final class FavoriteCovers {
         private int workers;
         private boolean finished, failed;
 
-        Batch(FavoriteStore store) { this.store = store; }
+        private final boolean initialImport;
+
+        Batch(FavoriteStore store,boolean initialImport) {
+            this.store = store;
+            this.initialImport = initialImport;
+        }
 
         void add(List<Favorites.Video> page) {
             for (var video : page) {
@@ -119,7 +124,9 @@ final class FavoriteCovers {
                 }
                 if (!store.allows(file) || store.existing(file).length()>0) continue;
                 try {
-                    fetch(store,file,video).join();
+                    var request = fetch(store,file,video,this);
+                    if (request == null) continue;
+                    request.join();
                 } catch (RuntimeException ignored) {
                     // One malformed cover must not strand the rest of the queue.
                 }
@@ -144,14 +151,28 @@ final class FavoriteCovers {
 
     // Limit speculative traffic to the leading rows and a small window ahead of scrolling.
     // Register a download only when the worker starts it so on-screen items can jump the queue.
-    static void prefetch(FavoriteStore store,List<Favorites.Video> videos,int start,int count) {
-        int end = Math.min(videos.size(),start+count);
-        if (start >= end || !store.active()) return;
-        if (videos.subList(start,end).stream().allMatch(v -> v.cover().isBlank())) return;
-        var batch = List.copyOf(videos.subList(start,end));
+    static final class Viewport {
+        private volatile int revision;
+
+        void cancel() { revision++; }
+
+        void update(FavoriteStore store,List<Favorites.Video> videos,int first,int count,int columns) {
+            int token = ++revision;
+            var window = FavoriteCoverPolicy.window(first,count,columns,videos.size());
+            if (window.end()==0) return;
+            int after = Math.min(window.end(),first+count);
+            var nearby = new java.util.ArrayList<>(videos.subList(after,window.end()));
+            nearby.addAll(videos.subList(window.start(),first));
+            prefetch(store,nearby,() -> token==revision);
+        }
+    }
+
+    static void prefetch(FavoriteStore store,List<Favorites.Video> videos,java.util.function.BooleanSupplier current) {
+        if (!store.active() || videos.stream().allMatch(v -> v.cover().isBlank())) return;
+        var batch = List.copyOf(videos);
         AHEAD.execute(() -> {
             for (var video : batch) {
-                if (!store.active()) return;
+                if (!store.active() || !current.getAsBoolean()) return;
                 if (video.cover().isBlank()) continue;
                 File file = store.thumbnail(video.link().videoId());
                 if (store.allows(file) && !store.existing(file).isFile() && MEMORY.get(file)==null) fetch(store,file,video);
@@ -235,9 +256,18 @@ final class FavoriteCovers {
     }
 
     private static CompletableFuture<Bitmap> fetch(FavoriteStore store,File file,Favorites.Video video) {
+        return fetch(store,file,video,null);
+    }
+
+    private static CompletableFuture<Bitmap> fetch(FavoriteStore store,File file,Favorites.Video video,Batch background) {
+        // Decide before registering a request. A skipped bulk request must never
+        // deliver a broken icon to a concurrent, permitted on-screen request.
         var pending = new CompletableFuture<Bitmap>();
-        var other = downloads.putIfAbsent(file,pending);
-        if (other != null) return other;
+        var registered = downloads.computeIfAbsent(file,key -> {
+            if (background != null && !store.policy.permit(background.initialImport)) return null;
+            return pending;
+        });
+        if (registered != pending) return registered;
         Bitmap thumb = null;
         try {
             if (!store.allows(file)) return pending;

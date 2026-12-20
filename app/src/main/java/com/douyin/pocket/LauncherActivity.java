@@ -14,7 +14,10 @@ public final class LauncherActivity extends Activity {
             if (!android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES.equals(getIntent().getAction())
                     && app.overlayOnLaunch() && app.overlayLaunchMode()
                     && !MainActivity.needsTutorial(this) && app.overlayAllowed()) {
-                if (app.startOverlay(true)) return;
+                if (app.startOverlay(true)) {
+                    app.main.post(app.sessions::checkAll);
+                    return;
+                }
             }
             // Never forward extras from the exported launcher as a trusted internal intent.
             startActivity(new Intent(this, MainActivity.class)

@@ -70,9 +70,23 @@ final class LoginSessions {
         if (job != null) job.attach(activity);
     }
 
+    // The previous release's completion bit did not distinguish list and image imports.
+    static String importedKey(String platform) { return "favorites_imported_314_"+platform; }
+
+    private boolean limitedNetwork() {
+        try {
+            var manager = app.getSystemService(android.net.ConnectivityManager.class);
+            if (manager == null) return true;
+            var network = manager.getActiveNetwork();
+            var caps = network == null ? null : manager.getNetworkCapabilities(network);
+            return caps == null || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+                    || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+        } catch (SecurityException ignored) { return true; }
+    }
+
     private void preload(String p) {
         if (app.exiting || clearing(p) || imports.containsKey(p) || !state(p).loggedIn()
-                || app.prefs().getBoolean("favorites_imported_"+p,false) || !attempted.add(p)) return;
+                || app.prefs().getBoolean(importedKey(p),false) || !attempted.add(p)) return;
         try {
             imports.put(p,new FavoriteImport(app,p,favorites(p),() -> imports.remove(p)));
         } catch (RuntimeException ignored) {
@@ -82,8 +96,14 @@ final class LoginSessions {
     }
 
     FavoriteStore favorites(String p) {
-        return stores.computeIfAbsent(p,k -> new FavoriteStore(app.getNoBackupFilesDir(),k,
-                app.prefs().getString("favorites_generation_"+k,"initial")));
+        return stores.computeIfAbsent(p,k -> {
+            var prefs = app.prefs();
+            String generation = prefs.getString("favorites_generation_"+k,"initial");
+            String key = "favorite_mobile_"+k+"_"+generation;
+            var policy = new FavoriteCoverPolicy(this::limitedNetwork,prefs.getInt(key,0),
+                    n -> prefs.edit().putInt(key,n).commit());
+            return new FavoriteStore(app.getNoBackupFilesDir(),k,generation,policy);
+        });
     }
     private FavoriteStore detachFavorites(String p,boolean resetFolder) {
         var old = favorites(p);
@@ -93,8 +113,9 @@ final class LoginSessions {
         attempted.remove(p);
         stores.remove(p);
         var edit = app.prefs().edit().putString("favorites_generation_"+p,java.util.UUID.randomUUID().toString());
-        if (resetFolder) edit.remove("favorites_folder_"+p).remove("favorites_imported_"+p);
-        else edit.putBoolean("favorites_imported_"+p,true); // Respect an explicit clear until the next login.
+        edit.remove("favorite_mobile_"+p+"_"+app.prefs().getString("favorites_generation_"+p,"initial"));
+        if (resetFolder) edit.remove("favorites_folder_"+p).remove(importedKey(p));
+        else edit.putBoolean(importedKey(p),true); // Respect an explicit clear until the next login.
         edit.apply();
         return old;
     }
@@ -230,7 +251,8 @@ final class LoginSessions {
         void page(){
             if(visible!=null){read(visible);return;}
             try{
-                owned=new WebView(app);configure(owned);owned.setWebViewClient(new WebViewClient(){
+                owned=new WebView(app);configure(owned);owned.getSettings().setBlockNetworkImage(true);
+                owned.setWebViewClient(new WebViewClient(){
                     @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){return request.isForMainFrame()&&!allowed(platform,request.getUrl().toString());}
                     @Override public void onPageFinished(WebView view,String url){if(!finished)read(view);}
                 });

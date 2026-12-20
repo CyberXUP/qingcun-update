@@ -31,7 +31,7 @@ final class FavoriteImport {
                 var drained = source.importAll(store,wanted,page -> app.main.post(() -> publish(page)));
                 if (source.persisted) drained.thenAccept(ok -> {
                     if (ok) app.main.post(() -> {
-                        if (store.active()) app.prefs().edit().putBoolean("favorites_imported_"+platform,true).apply();
+                        if (store.active()) app.prefs().edit().putBoolean(LoginSessions.importedKey(platform),true).apply();
                     });
                 });
             } catch (Exception ignored) {

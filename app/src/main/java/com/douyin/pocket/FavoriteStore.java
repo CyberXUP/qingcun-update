@@ -28,6 +28,7 @@ final class FavoriteStore {
 
     private final File dir;
     private final String platform;
+    final FavoriteCoverPolicy policy;
     private final Map<String,Snapshot> recent = new LinkedHashMap<>(4,.75f,true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String,Snapshot> entry) { return size()>3; }
     };
@@ -38,6 +39,11 @@ final class FavoriteStore {
     final java.util.concurrent.locks.ReentrantLock scan = new java.util.concurrent.locks.ReentrantLock();
 
     FavoriteStore(File root,String platform,String generation) {
+        this(root,platform,generation,new FavoriteCoverPolicy(() -> false,0,n -> true));
+    }
+
+    FavoriteStore(File root,String platform,String generation,FavoriteCoverPolicy policy) {
+        this.policy = policy;
         this.platform = platform;
         dir = new File(root,"favorites-"+platform+"-"+generation);
     }
@@ -170,6 +176,19 @@ final class FavoriteStore {
     }
 
     boolean active() { return !retired; }
+
+    // Disk snapshots deliberately omit short-lived platform URLs. A two-page probe
+    // cannot restore URLs for uncached works deeper in the selected folder.
+    boolean needsCoverSources(Snapshot snapshot) {
+        if (snapshot == null) return false;
+        for (var v : snapshot.videos()) {
+            if (retired || Thread.currentThread().isInterrupted()) return false;
+            if (!v.cover().isBlank()) continue;
+            var file = thumbnail(v.link().videoId());
+            if (allows(file) && existing(file).length()==0) return true;
+        }
+        return false;
+    }
 
     // Keep small previews for cold starts, never the signed source URL.
     File thumbnail(String videoId) {

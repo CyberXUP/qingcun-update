@@ -39,6 +39,8 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     private boolean manualQueued, fromCache, manualRefresh;
     private final LibraryGrid grid;
     private final Tiles tiles = new Tiles();
+    private final FavoriteCovers.Viewport viewport = new FavoriteCovers.Viewport();
+    private final Runnable loadNearby = this::loadNearby;
     private final Reflow reflow = new Reflow();
     private final List<Favorites.Video> items = new ArrayList<>(), visible = new ArrayList<>();
     private final LinkedHashMap<String,ShareLink> selected = new LinkedHashMap<>();
@@ -140,6 +142,17 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         grid.setPadding(0,0,0,dp(Ui.wide(host) ? 16 : 104));
         grid.setClipToPadding(false);
         grid.setAdapter(tiles);
+        grid.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(AbsListView view,int state) {}
+            @Override public void onScroll(AbsListView view,int first,int count,int total) {
+                if (first==lastFirst && count==lastCount && grid.getNumColumns()==lastColumns) return;
+                lastFirst = first;
+                lastCount = count;
+                lastColumns = grid.getNumColumns();
+                scheduleNearby();
+            }
+            int lastFirst = -1, lastCount = -1, lastColumns = -1;
+        });
         grid.setOnItemClickListener((parent,cell,i,id) -> {
             if (i < 0 || i >= visible.size()) return;
             var video = visible.get(i);
@@ -391,7 +404,22 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         sync(true);
     }
 
+    private void scheduleNearby() {
+        viewport.cancel();
+        grid.removeCallbacks(loadNearby);
+        if (!visible.isEmpty()) grid.postDelayed(loadNearby,85);
+    }
+
+    private void loadNearby() {
+        if (!isShowing() || !grid.isShown() || loginPending || app.sessions.clearing(platform)) return;
+        int first = grid.getFirstVisiblePosition();
+        viewport.update(app.sessions.favorites(platform),visible,first,
+                grid.getLastVisiblePosition()-first+1,grid.getNumColumns());
+    }
+
     private void stop() {
+        grid.removeCallbacks(loadNearby);
+        viewport.cancel();
         pull.reset();
         reflow.clear();
         grid.endStroke();
@@ -578,8 +606,6 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         }
         items.clear();
         items.addAll(snapshot.videos());
-        if (!cached && (complete || first || switched))
-            FavoriteCovers.prefetch(app.sessions.favorites(platform),items,0,24);
         filter(first || switched);
         if (first && restoring != null) {
             if (restoring.selecting() && !visible.isEmpty()) {
@@ -722,6 +748,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             }
         }
         if (reset) grid.setSelection(0);
+        if (reset || changed) scheduleNearby();
         if (hasSnapshot) {
             boolean showEmpty = visible.isEmpty();
             boolean entering = showEmpty && (message.getVisibility() != View.VISIBLE || empty.getParent() == null);
@@ -1107,8 +1134,6 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             int size = Math.max(dp(64),grid.getColumnWidth());
             Tile tile = recycled instanceof Tile t ? t : new Tile();
             tile.bind(video,size);
-            if (i % 8 == 0 && (i >= 16 || !search.getText().toString().isEmpty() || filterMode != 0))
-                FavoriteCovers.prefetch(app.sessions.favorites(platform),visible,i+8,8);
             return tile;
         }
     }

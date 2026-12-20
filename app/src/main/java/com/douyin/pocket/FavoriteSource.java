@@ -36,6 +36,8 @@ final class FavoriteSource implements Favorites.Reader, AutoCloseable {
         if (!Favorites.DOUYIN.equals(platform)) throw new IllegalArgumentException();
         web = new WebView(host);
         LoginSessions.configure(web);
+        // The hidden reader needs metadata only. Let the thumbnail queue own image traffic.
+        web.getSettings().setBlockNetworkImage(true);
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
                 return request.isForMainFrame() && !trusted(request.getUrl().toString());
@@ -79,14 +81,14 @@ final class FavoriteSource implements Favorites.Reader, AutoCloseable {
         store.scan.lockInterruptibly();
         try {
             checkActive(store);
-            var batch = new FavoriteCovers.Batch(store);
+            var batch = new FavoriteCovers.Batch(store,false);
             var cached = store.read(wanted);
             FavoriteStore.Snapshot result;
             if (Favorites.XHS.equals(platform)) {
                 result = readXhs(store,cached,first,batch);
             } else {
                 var reader = new Favorites(platform,this,batch::add,group -> saveGroup(store,group));
-                result = reader.synchronize(wanted,cached,manual,first);
+                result = reader.synchronize(wanted,cached,manual || store.needsCoverSources(cached),first);
                 checkActive(store);
                 batch.reconcile(reader.unavailable,reader.completeAccount);
             }
@@ -109,7 +111,7 @@ final class FavoriteSource implements Favorites.Reader, AutoCloseable {
         store.scan.lockInterruptibly();
         try {
             checkActive(store);
-            var batch = new FavoriteCovers.Batch(store);
+            var batch = new FavoriteCovers.Batch(store,true);
             Consumer<FavoriteStore.Snapshot> done = snapshot -> {
                 saveGroup(store,snapshot);
                 publish.accept(snapshot);
@@ -137,6 +139,7 @@ final class FavoriteSource implements Favorites.Reader, AutoCloseable {
     private void openXhs(Context host) {
         web = new WebView(host);
         LoginSessions.configure(web);
+        web.getSettings().setBlockNetworkImage(true);
         // The site's card grid uses viewport dimensions and lazy loading. Give it a real
         // viewport underneath the dialog, without exposing a second interactive surface.
         web.setAlpha(0f);
