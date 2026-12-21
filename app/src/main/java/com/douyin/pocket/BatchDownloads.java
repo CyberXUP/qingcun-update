@@ -43,14 +43,14 @@ final class BatchDownloads {
     private final PocketApp app;
     private final WebResolver web = new WebResolver();
     private final List<Row> rows = new ArrayList<>();
-    private Row resolving;
+    private volatile Row resolving;
     // An unrelated download can retire a finished card. Keep only its small failure
     // summary for a later tap, never the MediaInfo, signed URLs or file contents.
     private record Failure(String message, boolean transferStarted) {}
     private final java.util.LinkedHashMap<String, Failure> failedLinks = new java.util.LinkedHashMap<>();
     private boolean serviceHeld;
     private boolean suspended;
-    private int resolveGeneration;
+    private volatile int resolveGeneration;
 
     BatchDownloads(PocketApp app) { this.app = app; }
     List<Row> rows() { return List.copyOf(rows); }
@@ -240,7 +240,8 @@ final class BatchDownloads {
                 if (previous == null) {
                     result = PlatformResolver.resolve(row.input, target -> !target.equals(row.input)
                             && (savedFile(row, target) != null
-                            || row.mode == Mode.FLOATING && !row.force && app.downloadCancelled(app.resolvedKey(target))));
+                            || row.mode == Mode.FLOATING && !row.force && app.downloadCancelled(app.resolvedKey(target))),
+                            () -> resolving == row && generation == resolveGeneration);
                     if (row.mode == Mode.FLOATING && !row.force) {
                         if (result.media() != null && result.media().images().size() <= 1)
                             previous = app.savedFile(result.media().key());
@@ -249,7 +250,7 @@ final class BatchDownloads {
                     }
                 }
             }
-            catch (Exception e) { error = PocketApp.safeError(e); }
+            catch (Exception e) { error = FailureKind.display(e); }
             var response = result;
             var saved = previous;
             String problem = error;
@@ -263,8 +264,7 @@ final class BatchDownloads {
                     if (response != null) row.media = response.media();
                     resolvedSaved(row, saved);
                 } else if (response != null && response.media() != null) resolved(row, response.media(), "");
-                else if (target.videoId().isEmpty() || problem.contains("频繁") || problem.contains("受限")
-                        || problem.contains("B站暂未提供可用的下载线路"))
+                else if (!PlatformResolver.needsWeb(target,problem))
                     resolved(row, null, problem.isEmpty() ? "无法展开分享链接" : problem);
                 else web.start(app, target, (media, message) -> {
                     if (resolving != row || generation != resolveGeneration) return;
@@ -326,6 +326,7 @@ final class BatchDownloads {
         row.media = media;
         if (media == null) {
             fail(row, message == null || message.isEmpty() ? "解析失败，请重试" : message);
+            Diagnostics.parseFailure(app,row.input,row.message);
         } else if (row.restore != null && !row.restore.key().equals(media.key())) {
             fail(row,"分享链接与原作品不符，请重新复制链接");
         } else if (row.restore != null && !media.qualityLimited() && !media.needsBiliLogin()

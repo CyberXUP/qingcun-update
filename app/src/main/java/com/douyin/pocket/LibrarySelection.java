@@ -1,10 +1,8 @@
 package com.douyin.pocket;
 
 import android.content.Context;
-import android.view.Gravity;
 import android.view.View;
 import android.view.animation.PathInterpolator;
-import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 
@@ -120,133 +118,7 @@ final class LibrarySelection {
         }
     }
 
-    /** The mark remains laid out throughout both directions of the transition. */
-    private static final class ChoiceMark extends View {
-        final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        final android.graphics.Path tick = new android.graphics.Path();
-        final int accent;
-        float fraction;
-
-        ChoiceMark(Context host) {
-            super(host);
-            accent = Ui.accent(host);
-            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
-            paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
-        }
-
-        @Override protected void onDraw(android.graphics.Canvas canvas) {
-            canvas.scale(getWidth()/24f,getHeight()/24f);
-            paint.setStyle(android.graphics.Paint.Style.FILL);
-            paint.setColor(0xffeeeeee);
-            canvas.drawCircle(12,12,11.5f,paint);
-            paint.setStyle(android.graphics.Paint.Style.STROKE);
-            paint.setStrokeWidth(1);
-            paint.setColor(0xffbcbcbc);
-            canvas.drawCircle(12,12,11.5f,paint);
-            if (fraction <= 0) return;
-            paint.setStyle(android.graphics.Paint.Style.FILL);
-            paint.setColor(accent);
-            canvas.drawCircle(12,12,12f*Math.min(1,fraction*2f),paint);
-            float t = Math.max(0,(fraction-.28f)/.72f);
-            if (t == 0) return;
-            paint.setStyle(android.graphics.Paint.Style.STROKE);
-            paint.setColor(Ui.onAccent(accent));
-            paint.setStrokeWidth(1.7f);
-            tick.rewind();
-            tick.moveTo(6.8f,12.7f);
-            float first = Math.min(1,t*3);
-            tick.lineTo(6.8f+4*first,12.7f+4.1f*first);
-            if (t > 1f/3) {
-                float second = (3*t-1)/2;
-                tick.lineTo(10.8f+6.7f*second,16.8f-9.6f*second);
-            }
-            canvas.drawPath(tick,paint);
-        }
-    }
-
-    static class Tile extends FrameLayout {
-        private final ChoiceMark mark;
-        private final android.graphics.drawable.GradientDrawable border;
-        private final android.animation.ValueAnimator reveal = new android.animation.ValueAnimator();
-        private final android.animation.ValueAnimator check = new android.animation.ValueAnimator();
-        boolean showingMark, checked;
-        private float exposure;
-
-        Tile(Context host,boolean mosaic) {
-            super(host);
-            mark = new ChoiceMark(host);
-            border = Ui.shape(0,24,host);
-            border.setStroke(Ui.dp(host,2),Ui.accent(host));
-            border.setAlpha(0);
-            if (mosaic) setForeground(border);
-            reveal.setInterpolator(EASE);
-            reveal.addUpdateListener(a -> showMark((float)a.getAnimatedValue()));
-            check.setInterpolator(new android.view.animation.PathInterpolator(.3f,0f,.22f,1f));
-            check.addUpdateListener(a -> showCheck((float)a.getAnimatedValue()));
-            var lp = new LayoutParams(Ui.dp(host,24),Ui.dp(host,24),
-                    Gravity.END | (mosaic ? Gravity.TOP : Gravity.CENTER_VERTICAL));
-            lp.setMarginEnd(Ui.dp(host,14));
-            lp.topMargin = mosaic ? Ui.dp(host,14) : 0;
-            addView(mark,lp);
-            showMark(0);
-        }
-
-        // Content goes below the check even when the cell is recycled.
-        final void finishContent() { mark.bringToFront(); }
-
-        private void showMark(float value) {
-            exposure = value;
-            mark.setAlpha(value);
-            mark.setTranslationY(-Ui.dp(getContext(),6)*(1-value));
-            float scale = .48f + .52f*value;
-            mark.setScaleX(scale);
-            mark.setScaleY(scale);
-        }
-
-        private void showCheck(float value) {
-            mark.fraction = value;
-            mark.invalidate();
-            border.setAlpha(Math.round(value*255));
-            float scale = 1f - .036f*value;
-            setScaleX(scale);
-            setScaleY(scale);
-        }
-
-        final boolean setChoice(boolean selectable,boolean chosen,boolean animate,int delay) {
-            if (animate && showingMark == selectable && checked == chosen) return false;
-            boolean run = animate && UiMotion.canAnimate(this);
-            if (!run || showingMark != selectable) {
-                reveal.cancel();
-                showingMark = selectable;
-                float target = selectable ? 1f : 0f;
-                if (run) {
-                    reveal.setFloatValues(exposure,target);
-                    reveal.setStartDelay(selectable ? delay : 0);
-                    reveal.setDuration(selectable ? 240 : 170);
-                    reveal.start();
-                } else showMark(target);
-            }
-            if (!run || checked != chosen) {
-                check.cancel();
-                checked = chosen;
-                float target = chosen ? 1f : 0f;
-                if (run) {
-                    check.setFloatValues(mark.fraction,target);
-                    check.setStartDelay(delay);
-                    check.setDuration(chosen ? 250 : 190);
-                    check.start();
-                } else showCheck(target);
-            }
-            return true;
-        }
-
-        @Override protected void onDetachedFromWindow() {
-            reveal.cancel();
-            check.cancel();
-            showMark(showingMark ? 1f : 0f);
-            showCheck(checked ? 1f : 0f);
-            super.onDetachedFromWindow();
-        }
+    static class Tile extends com.cyberxup.qingcun.ui.SelectionTile {
+        Tile(Context host,boolean mosaic) { super(host,mosaic,Ui.accent(host)); }
     }
 }

@@ -128,7 +128,7 @@ final class SavedLibrary extends UiMotion.PageDialog {
         selectionPill = Ui.row(host);
         selectionPill.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         Ui.floatingSurface(selectionPill);
-        selectionPill.setClipToOutline(true);
+        selectionPill.setClipChildren(true);
         footer.addView(selectionPill,dp(48),dp(48));
         selectAll = new LibrarySelection.SelectAllButton(host,this::toggleAll,false);
         selectionPill.addView(selectAll,dp(48),dp(48));

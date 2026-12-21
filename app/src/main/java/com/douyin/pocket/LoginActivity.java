@@ -125,19 +125,12 @@ public final class LoginActivity extends Activity {
     }
 
     private FrameLayout floatingControl(FrameLayout root,int edge) {
-        // Keep a soft outline on white web pages even when system shadows are disabled.
         var holder = new FrameLayout(this);
         int pad = Ui.dp(this,14);
         int size = Ui.dp(this,44) + 2*pad;
         holder.setPadding(pad,pad,pad,pad);
         holder.setClipToPadding(false);
-        var shadow = new android.graphics.drawable.GradientDrawable();
-        shadow.setGradientType(android.graphics.drawable.GradientDrawable.RADIAL_GRADIENT);
-        shadow.setGradientCenter(.5f,.53f);
-        shadow.setGradientRadius(size/2f);
-        shadow.setColors(new int[]{0x36000000,0x30000000,0x13000000,0x00000000},
-                new float[]{0,.57f,.72f,1});
-        holder.setBackground(shadow);
+        holder.setClipChildren(false);
         var bounds = new FrameLayout.LayoutParams(size,size,Gravity.START | edge);
         bounds.setMarginStart(Ui.dp(this,4));
         if (edge == Gravity.BOTTOM) bounds.bottomMargin = Ui.dp(this,6);

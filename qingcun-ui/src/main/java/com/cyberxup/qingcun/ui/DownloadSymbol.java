@@ -1,16 +1,16 @@
-package com.douyin.pocket;
+package com.cyberxup.qingcun.ui;
 
 import android.view.View;
 
 /** A stationary tray and a moving arrow become a checked tray after the file is saved. */
-final class DownloadSymbol extends android.graphics.drawable.Drawable {
+public final class DownloadSymbol extends android.graphics.drawable.Drawable {
     private final android.graphics.Paint pen = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
     private final android.graphics.Path tray = new android.graphics.Path();
     private final android.graphics.Path head = new android.graphics.Path();
     private final android.graphics.Path tick = new android.graphics.Path();
     private boolean done;
 
-    DownloadSymbol(int side, int color) {
+    public DownloadSymbol(int side, int color) {
         setBounds(0,0,side,side);
         pen.setColor(color);
         pen.setStyle(android.graphics.Paint.Style.STROKE);
@@ -31,7 +31,7 @@ final class DownloadSymbol extends android.graphics.drawable.Drawable {
         tick.lineTo(18.4f,4.8f);
     }
 
-    void setDone(boolean done) {
+    public void setDone(boolean done) {
         if (this.done == done) return;
         this.done = done;
         invalidateSelf();

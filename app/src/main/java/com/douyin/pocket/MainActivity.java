@@ -1,6 +1,5 @@
 package com.douyin.pocket;
 
-import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
@@ -45,7 +44,8 @@ public final class MainActivity extends Activity {
     private TextView downloadCount;
     private View emptyState;
     private boolean openingOverlayPermission;
-    private boolean pendingNotificationRequest;
+    private NotificationSettings notifications;
+    private DiagnosticExport diagnostics;
     private SavedLibrary library;
     private HomeDrawer drawer;
     private FavoriteLibrary favorites;
@@ -145,7 +145,6 @@ public final class MainActivity extends Activity {
         if (saved != null) {
             hideResult = saved.getBoolean("hide_result");
             openingOverlayPermission = saved.getBoolean("overlay_permission_pending");
-            pendingNotificationRequest = saved.getBoolean("notification_permission_pending");
             input.setText(saved.getString("draft", ""));
             tutorialStep = saved.getInt("tutorial_step");
             tutorialOverlay = saved.getBoolean("tutorial_overlay", true);
@@ -217,6 +216,7 @@ public final class MainActivity extends Activity {
         intent.removeExtra(EXTRA_DOWNLOAD_UPDATE);
         if (homeDialog != null) homeDialog.dismiss();
         if (clearCacheDialog != null) clearCacheDialog.dismiss();
+        diagnostics.close();
         showTab(false);
         app.updates.openHome(version, download);
         if (updates != null) updates.automatic();
@@ -226,7 +226,6 @@ public final class MainActivity extends Activity {
         out.putBoolean("hide_result", hideResult);
         out.putBoolean("tutorial_open", onboarding);
         out.putBoolean("overlay_permission_pending", openingOverlayPermission);
-        out.putBoolean("notification_permission_pending", pendingNotificationRequest);
         out.putBoolean("settings_tab", onSettings);
         out.putString("draft", input.getText().toString());
         out.putInt("tutorial_step", tutorialStep);
@@ -386,9 +385,7 @@ public final class MainActivity extends Activity {
         page.setClipChildren(false);
         page.setClipToPadding(false);
         var composer = Ui.row(this);
-        composer.setBackground(Ui.floatingShape(this,Ui.cardColor(this)));
-        composer.setElevation(Ui.dp(this,12));
-        composer.setOutlineSpotShadowColor(0x55000000);
+        Ui.floatingSurface(composer);
         composer.setPadding(Ui.dp(this,3),Ui.dp(this,4),Ui.dp(this,3),Ui.dp(this,4));
         composer.addView(Ui.iconAction(this, R.drawable.ic_paste_link, "从剪贴板粘贴", this::pasteClipboard));
         input = new EditText(this);
@@ -615,6 +612,11 @@ public final class MainActivity extends Activity {
                 });
         preferences.link(overlay, "快捷手势", this::showGestureGuide);
         preferences.note("无操作三分钟后自动贴边隐藏。");
+
+        var accountsGroup = preferences.group(null);
+        preferences.link(accountsGroup, "平台登录", () -> settingsDetail(false));
+        preferences.note("登录后可同步收藏夹，批量下载作品。");
+
         var save = preferences.group("下载");
         autoDownloadSwitch = toggle(save, "点击悬浮球自动下载", app.autoDownload(), app::setAutoDownload);
         highestSwitch = toggle(save, "自动下载最高画质", app.autoHighest(),
@@ -637,16 +639,19 @@ public final class MainActivity extends Activity {
             render();
         });
         savePathText = preferences.note("");
-        var links = preferences.group(null);
-        preferences.link(links,"悬浮外观",() -> settingsDetail(true));
-        preferences.link(links,"平台登录",() -> settingsDetail(false));
-        var clearCache = preferences.row(links,"清除缓存");
+        notifications = new NotificationSettings(this,preferences,settings);
+
+        var maintenance = preferences.group(null);
+        preferences.link(maintenance, "悬浮外观", () -> settingsDetail(true));
+        var clearCache = preferences.row(maintenance,"清除缓存");
         var bin = new ImageView(this);
         bin.setImageResource(R.drawable.ic_clear_link);
         bin.setColorFilter(Ui.muted(this));
         bin.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         clearCache.addView(bin,Ui.dp(this,20),Ui.dp(this,20));
         clearCache.setOnClickListener(this::confirmClearCache);
+        diagnostics = new DiagnosticExport(this);
+        preferences.link(maintenance,"下载诊断",diagnostics::open);
 
         if (UpdateFeed.APP.equals(getPackageName())) {
             updates = new AppUpdates(this);
@@ -717,19 +722,7 @@ public final class MainActivity extends Activity {
     private interface Toggle { void set(boolean on); }
 
     private Switch toggle(LinearLayout parent, String title, boolean value, Toggle changed) {
-        var s = Ui.toggle(this);
-        preferences.styleSwitch(s);
-        s.setChecked(value);
-        s.setContentDescription(title);
-        s.setPadding(0, 0, 0, 0);
-        s.setOnCheckedChangeListener((b, on) -> { if (!syncing) changed.set(on); });
-        var line = preferences.row(parent,title);
-        line.setPaddingRelative(Ui.dp(this,20), Ui.dp(this,7), Ui.dp(this,12), Ui.dp(this,7));
-        var switchLayout = new LinearLayout.LayoutParams(-2, -2);
-        switchLayout.setMarginStart(Ui.dp(this, 12));
-        line.addView(s, switchLayout);
-        line.setOnClickListener(v -> { if (s.isEnabled()) s.setChecked(!s.isChecked()); });
-        return s;
+        return preferences.switchRow(parent,title,value,on -> { if (!syncing) changed.set(on); });
     }
 
     // ---------- onboarding ----------
@@ -820,18 +813,8 @@ public final class MainActivity extends Activity {
         permissionAfterTutorial = false;
         closeOnboarding();
         if (updates != null) updates.automatic();
-        pendingNotificationRequest = firstRun;
         if (enable && !app.overlayRunning) enableOverlay();
         else if (!enable && app.overlayRunning) disableOverlay();
-        requestFirstRunNotifications();
-    }
-
-    private void requestFirstRunNotifications() {
-        // Wait for the overlay settings screen to close before showing another system prompt.
-        if (!pendingNotificationRequest || openingOverlayPermission || isFinishing()) return;
-        pendingNotificationRequest = false;
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
     }
 
     // ---------- overlay & tile ----------
@@ -849,6 +832,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (notifications.onReturn(request) || diagnostics.result(request,result,data)) return;
         if (request == MANAGE_OVERLAY) {
             // A tile launch can resume this activity before Settings even opens.
             // Settings returns no grant result, so check the permission when it closes.
@@ -911,12 +895,14 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
-        super.onRequestPermissionsResult(code, permissions, grants); render();
+        super.onRequestPermissionsResult(code, permissions, grants);
+        notifications.onPermission(code,grants);
+        render();
     }
 
     @Override protected void onResume() {
         super.onResume(); app.watch(refresh);
-        requestFirstRunNotifications();
+        notifications.sync();
         if (favorites != null) favorites.onHostResume();
         app.sessions.checkAll();
         if (updates != null) updates.resume();
@@ -936,6 +922,7 @@ public final class MainActivity extends Activity {
         if (library != null) library.dismiss();
         if (accounts != null) accounts.close();
         if (clearCacheDialog != null) clearCacheDialog.dismiss();
+        diagnostics.close();
         if (homeDialog != null) homeDialog.dismiss();
         if (updates != null) updates.close();
         if (douyinDialog != null) {

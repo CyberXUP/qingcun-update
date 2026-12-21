@@ -9,6 +9,37 @@ final class PlatformResolver {
     }
 
     static Result resolve(ShareLink input, java.util.function.Predicate<ShareLink> alreadySaved)throws Exception {
+        return resolve(input,alreadySaved,() -> true);
+    }
+
+    static Result resolve(ShareLink input, java.util.function.Predicate<ShareLink> alreadySaved,
+                          java.util.function.BooleanSupplier current) throws Exception {
+        return retryRead(() -> resolveOnce(input,alreadySaved),current);
+    }
+
+    static <T> T retryRead(java.util.concurrent.Callable<T> read,
+                           java.util.function.BooleanSupplier current) throws Exception {
+        MediaMirrors.Ready check = () -> {
+            if (!current.getAsBoolean() || Thread.currentThread().isInterrupted())
+                throw new java.io.InterruptedIOException("解析已取消");
+        };
+        check.await();
+        try { return read.call(); }
+        catch (java.io.IOException e) {
+            if (!FailureKind.classify(e).temporary()) throw e;
+            MediaMirrors.backoff(1,check);
+            check.await();
+            return read.call();
+        }
+    }
+
+    static boolean needsWeb(ShareLink target,String problem) {
+        return !target.videoId().isEmpty() && FailureKind.message(problem) != FailureKind.LIMITED
+                && !problem.contains("B站暂未提供可用的下载线路") && !problem.contains("加密播放")
+                && FailureKind.message(problem) != FailureKind.TLS;
+    }
+
+    private static Result resolveOnce(ShareLink input, java.util.function.Predicate<ShareLink> alreadySaved)throws Exception {
         ShareLink link=input;HttpAccess.Response response=null;
         if(input.videoId().isEmpty()){
             response=HttpAccess.page(input.url());link=ShareLink.fromUrl(response.url());

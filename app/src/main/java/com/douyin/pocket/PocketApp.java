@@ -19,10 +19,10 @@ import java.util.concurrent.Executors;
 public final class PocketApp extends Application {
     public final Handler main = new Handler(Looper.getMainLooper());
     public final ExecutorService io = Executors.newSingleThreadExecutor();
-    final java.util.Map<String, DownloadTask> downloads = new java.util.LinkedHashMap<>();
-    private final android.util.LruCache<String, String> resolvedLinks = new android.util.LruCache<>(128);
-    final UpdateChecks updates = new UpdateChecks();
-    private final ExecutorService updateWorker = Executors.newSingleThreadExecutor();
+    private final TransferRegistry transfers = new TransferRegistry(this);
+    final java.util.Map<String,DownloadTask> downloads = transfers.active;
+    private final UpdateCoordinator coordinator = new UpdateCoordinator(this);
+    final UpdateChecks updates = coordinator.updates;
     final BatchDownloads batch = new BatchDownloads(this);
     android.net.Uri lastSavedUri;
     String lastSavedMessage = "";
@@ -32,10 +32,11 @@ public final class PocketApp extends Application {
     private final WebResolver webResolver = new WebResolver();
     final LoginSessions sessions=new LoginSessions(this);
     public boolean loginActive;
-    private int generation;
+    private volatile int generation;
     public ShareLink link;
     public MediaInfo media;
-    public boolean resolving, downloading, overlayRunning;
+    public volatile boolean resolving;
+    public boolean downloading, overlayRunning;
     public int downloadPercent = -1;
     public String error = "", downloadMessage = "", inputUrl = "";
 
@@ -141,32 +142,8 @@ public final class PocketApp extends Application {
     public void unwatch(Runnable r) { observers.remove(r); }
     public void changed() { for (Runnable r : new ArrayList<>(observers)) r.run(); }
 
-    void checkUpdates(UpdateChecks.Entry entry) {
-        if (!UpdateFeed.APP.equals(getPackageName())
-                || !updates.begin(entry, prefs().getBoolean(AppUpdates.AUTO, true))) return;
-        // A slow release mirror must never block share parsing or saving media.
-        updateWorker.execute(() -> {
-            UpdateFeed result = null;
-            long installed = Long.MAX_VALUE;
-            try {
-                installed = getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
-                result = UpdateFeed.latest();
-            } catch (Exception ignored) { }
-            UpdateFeed feed = result;
-            long version = installed;
-            main.post(() -> {
-                updates.finish(feed, version, prefs().getBoolean(AppUpdates.AUTO, true),
-                        prefs().getInt(AppUpdates.SKIP, 0));
-                changed();
-            });
-        });
-    }
-
-    void ignoreUpdate(int version) {
-        prefs().edit().putInt(AppUpdates.SKIP, version).apply();
-        updates.ignore(version);
-        changed();
-    }
+    void checkUpdates(UpdateChecks.Entry entry) { coordinator.checkUpdates(entry); }
+    void ignoreUpdate(int version) { coordinator.ignoreUpdate(version); }
 
     public static String clipboard(Context c) {
         // Call only when this UID owns input focus: Activity or focusable overlay panel.
@@ -366,14 +343,14 @@ public final class PocketApp extends Application {
         },RESOLVE_TIMEOUT_MS);
         io.execute(()->{
             PlatformResolver.Result result=null;String failure="";
-            try{result=PlatformResolver.resolve(next);}catch(Exception e){failure=safeError(e);}
+            try { result = PlatformResolver.resolve(next,ignored -> false,() -> token == generation && resolving); }
+            catch (Exception e) { failure = FailureKind.display(e); }
             var resolved=result;String problem=failure;
             main.post(()->{
                 if(token!=generation||!resolving)return;
                 ShareLink target=resolved==null?next:resolved.link();
                 if(resolved!=null && resolved.media()!=null){link=target;resolved(resolved.media(),"",force,auto);return;}
-                if(target.videoId().isEmpty()||problem.contains("频繁")||problem.contains("受限")
-                        ||problem.contains("B站暂未提供可用的下载线路")){
+                if (!PlatformResolver.needsWeb(target,problem)) {
                     resolved(null,problem.isEmpty()?"无法展开分享链接，请重新复制完整分享文案":problem,force,auto);return;
                 }
                 link=target;
@@ -386,6 +363,7 @@ public final class PocketApp extends Application {
         resolving=false;media=info;error=message==null?"":message;attention="";
         if(info==null){
             if(error.isEmpty())error="解析失败，请重试";
+            Diagnostics.parseFailure(this,link,error);
             changed();nextQueued();return;
         }
         recordSource(ShareLink.fromUrl(inputUrl),info.key());
@@ -444,94 +422,23 @@ public final class PocketApp extends Application {
         return enqueueDownload(info,variant,selection,single,ShareLink.fromUrl(inputUrl));
     }
 
-    DownloadTask enqueueDownload(MediaInfo info, int variant, int[] selection, boolean single, ShareLink source) {
-        if (exiting || activeDownload(info.key()) != null) return null;
-        var task = new DownloadTask(this, info, variant, selection, single, source);
-        downloads.put(task.id, task);
-        lastSavedUri = null;
-        try {
-            if (!DownloadService.addToRunningService(task))
-                startForegroundService(new android.content.Intent(this, DownloadService.class).putExtra("task", task.id));
-            if (downloadCancelled(info.key())) prefs().edit().remove("cancelled_download:" + info.key()).apply();
-            return task;
-        } catch (RuntimeException e) {
-            downloads.remove(task.id);
-            return null;
-        }
+    DownloadTask enqueueDownload(MediaInfo info,int variant,int[] selection,boolean single,ShareLink source) {
+        return transfers.enqueueDownload(info,variant,selection,single,source);
     }
 
-    DownloadTask activeDownload(String workKey) {
-        for (var task : downloads.values()) if (task.media.key().equals(workKey)) return task;
-        return null;
-    }
-
-    String resolvedKey(ShareLink input) {
-        String key = input.workKey();
-        String current = resolvedLinks.get(key);
-        return current != null ? current : prefs().getString("cancelled_link:" + key, key);
-    }
-
-    void recordSource(ShareLink input, String workKey) {
-        if (input == null || !workKey.startsWith(input.platform()+":")) return;
-        prefs().edit().putString("share_url:"+workKey,input.url()).apply();
-    }
-
-    void rememberLink(ShareLink input, String workKey) {
-        if (input == null || input.workKey().equals(workKey)) return;
-        String key = input.workKey();
-        resolvedLinks.put(key, workKey);
-        if (downloadCancelled(workKey))
-            prefs().edit().putString("cancelled_link:" + key, workKey).apply();
-    }
-
-    boolean downloadCancelled(String workKey) {
-        return prefs().getBoolean("cancelled_download:" + workKey, false);
-    }
-
-    void markDownloadCancelled(DownloadTask task) {
-        task.userCancelled = true;
-        String key = task.media.key();
-        var edit = prefs().edit().putBoolean("cancelled_download:" + key, true);
-        for (var alias : resolvedLinks.snapshot().entrySet()) {
-            if (!alias.getKey().equals(key) && alias.getValue().equals(key))
-                edit.putString("cancelled_link:" + alias.getKey(), key);
-        }
-        edit.apply();
-        changed();
-    }
-
-    void togglePause(DownloadTask task) {
-        if (downloads.get(task.id) != task) return;
-        setPaused(task, !task.paused);
-        changed();
-    }
-
-    private void setPaused(DownloadTask task, boolean paused) {
-        synchronized (task) {
-            if (task.writing) return;
-            task.paused = paused;
-            task.remainingSeconds = -1;
-            task.transferring = false;
-            if (!task.paused) task.message = "等待继续下载";
-            task.notifyAll();
-        }
-        if (task.single) downloadMessage = task.paused ? "已暂停" : task.message;
-    }
-
-    void downloadProgress(DownloadTask task, String message, int percent, long seconds) {
-        task.message = message;
-        task.progress = percent;
-        task.transferring = true;
-        task.remainingSeconds = seconds;
-        if (task.single) {
-            downloadMessage = task.paused ? "已暂停" : message;
-            downloadPercent = percent;
-        }
-        changed();
+    DownloadTask activeDownload(String key) { return transfers.activeDownload(key); }
+    String resolvedKey(ShareLink link) { return transfers.resolvedKey(link); }
+    void recordSource(ShareLink link,String key) { transfers.recordSource(link,key); }
+    void rememberLink(ShareLink link,String key) { transfers.rememberLink(link,key); }
+    boolean downloadCancelled(String key) { return transfers.downloadCancelled(key); }
+    void markDownloadCancelled(DownloadTask task) { transfers.markDownloadCancelled(task); }
+    void togglePause(DownloadTask task) { transfers.togglePause(task); }
+    void downloadProgress(DownloadTask task,String message,int percent,long seconds) {
+        transfers.downloadProgress(task,message,percent,seconds);
     }
 
     void downloadFinished(DownloadTask task, android.net.Uri uri, String message) {
-        downloads.remove(task.id);
+        if (!transfers.finish(task)) return;
         if (task.single) {
             downloading = false;
             downloadPercent = -1;
@@ -605,7 +512,7 @@ public final class PocketApp extends Application {
     }
     public void exitApp(){
         exiting=true;queue.clear();batch.suspend();cancelResolve();sessions.cancelAll();
-        for (DownloadTask task : downloads.values()) setPaused(task, true);
+        for (DownloadTask task : downloads.values()) transfers.setPaused(task, true);
         getSharedPreferences("pocket",MODE_PRIVATE).edit().putBoolean("overlay_wanted",false).apply();
         stopService(new android.content.Intent(this,OverlayService.class));
         var notifications = getSystemService(android.app.NotificationManager.class);

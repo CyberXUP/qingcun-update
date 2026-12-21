@@ -109,12 +109,7 @@ public final class OverlayService extends Service {
         if (i != null && "stop".equals(i.getAction())) {
             getSharedPreferences("pocket", MODE_PRIVATE).edit().putBoolean("overlay_wanted", false).apply(); stopSelf(); return START_NOT_STICKY;
         }
-        var notice = Notices.control(this, "复制作品链接后点悬浮球");
-        if (android.os.Build.VERSION.SDK_INT >= 34) {
-            startForeground(Notices.BUBBLE, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else {
-            startForeground(Notices.BUBBLE, notice);
-        }
+        refreshNotice();
         if (!app.overlayAllowed()) { stopSelf(); return START_NOT_STICKY; }
         app.exiting = false;
         if (bubble == null) show();
@@ -123,6 +118,15 @@ public final class OverlayService extends Service {
         else if (i != null && "panel".equals(i.getAction())) openPanel(false);
         else if (i != null && LAUNCH.equals(i.getAction())) signalLaunch();
         return START_NOT_STICKY;
+    }
+
+    void refreshNotice() {
+        var notice = Notices.control(this, "复制作品链接后点悬浮球");
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            startForeground(Notices.BUBBLE, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(Notices.BUBBLE, notice);
+        }
     }
 
     private void signalLaunch() {
@@ -1073,21 +1077,13 @@ public final class OverlayService extends Service {
         showFrame(panelAnimation == null ? (expanded ? 1f : 0f) : reveal);
     }
 
-    private Button action(String label, boolean primary, Runnable run) {
-        var button = new UiMotion.PanelAction(this);
-        button.setText(label);
-        Ui.pill(button,primary ? Ui.Tone.PRIMARY : Ui.Tone.NEUTRAL,44);
-        button.setOnClickListener(v -> run.run());
-        var layout = new LinearLayout.LayoutParams(-1,-2);
-        layout.topMargin = Ui.dp(this,12);
-        button.setLayoutParams(layout);
-        button.setTransitionName("action:"+label);
-        return button;
+    private final PanelRenderer renderer = new PanelRenderer(this);
+
+    private Button action(String label,boolean primary,Runnable run) {
+        return renderer.action(label,primary,run);
     }
 
-    private TextView line(String text, int size, int color) {
-        var t = Ui.text(this, text, size, color); t.setPadding(0, Ui.dp(this, 6), 0, 0); return t;
-    }
+    private TextView line(String text,int size,int color) { return renderer.line(text,size,color); }
 
     private String decisionKey() {
         // Home selections must not change the identity of a collapsed floating decision.
@@ -1320,50 +1316,13 @@ public final class OverlayService extends Service {
         needsClipboardButton = readClipboard;
     }
 
-    private record FooterState(boolean clipboard, UpdateFeed feed) {}
-
     private boolean syncFooter() {
         var update = visibleUpdate();
-        boolean readClipboard = pendingDouyinPrompt == null && (needsClipboardButton || update != null);
-        if (footer.getTag() instanceof FooterState last && last.clipboard() == readClipboard
-                && last.feed() == update) return false;
-        footer.setTag(new FooterState(readClipboard, update));
-        footer.removeAllViews();
-        if (readClipboard) {
-            var read = action("读取剪贴板并解析", false, () -> { setFocusable(true); requestClipboardRead(); });
-            Ui.transparentAction(read);
-            footer.addView(read);
-            if (update != null) addUpdateSection(update);
-        }
-        return true;
-    }
-
-    private void addUpdateSection(UpdateFeed update) {
-        var section = Ui.column(this);
-        footer.addView(section, new LinearLayout.LayoutParams(-1, -2));
-        var rule = Ui.divider(this);
-        var params = new LinearLayout.LayoutParams(-1, Math.max(1, Ui.dp(this, .5f)));
-        params.topMargin = params.bottomMargin = Ui.dp(this, 16);
-        section.addView(rule, params);
-
-        var card = Ui.column(this);
-        int inset = Ui.dp(this, 14);
-        card.setPadding(inset, inset, inset, inset);
-        card.setBackground(Ui.outline(Ui.cardColor(this), Ui.line(this), Ui.CARD_RADIUS, this));
-        card.addView(Ui.heading(this, "轻存 " + AppUpdates.displayVersion(update.version()), 16));
-        String notes = update.notes().trim();
-        var summaryText = line(notes.isEmpty() ? "新版本可供下载。" : notes, 14, muted());
-        summaryText.setMaxLines(5);
-        summaryText.setEllipsize(TextUtils.TruncateAt.END);
-        card.addView(summaryText);
-        section.addView(card, new LinearLayout.LayoutParams(-1, -2));
-        section.addView(action("下载更新", true, () -> openMainActivity(true)));
-        var ignore = action("忽略并不再提示", false, () -> {
-            if (visibleUpdate() == update) app.ignoreUpdate(update.code());
-        });
-        Ui.transparentAction(ignore);
-        section.addView(ignore);
-        if (panelAnimation == null && UiMotion.canAnimate(footer)) UiMotion.enter(section, 5);
+        boolean read = pendingDouyinPrompt == null && (needsClipboardButton || update != null);
+        return renderer.bind(footer,read,update,panelAnimation == null,
+                () -> { setFocusable(true); requestClipboardRead(); },
+                () -> { if (visibleUpdate() == update) openMainActivity(true); },
+                () -> { if (update != null && visibleUpdate() == update) app.ignoreUpdate(update.code()); });
     }
 
     private void updateSave() {

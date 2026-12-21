@@ -1,5 +1,7 @@
 package com.douyin.pocket;
 
+import com.cyberxup.qingcun.ui.DownloadSymbol;
+
 import android.animation.ValueAnimator;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;

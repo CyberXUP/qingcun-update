@@ -1,5 +1,7 @@
 package com.douyin.pocket;
 
+import com.cyberxup.qingcun.ui.DownloadSymbol;
+
 import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
@@ -56,6 +58,8 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             new Filter("下载中",R.drawable.ic_pending_download), new Filter("已下载",R.drawable.ic_select)
     };
     private int filterMode;
+    private boolean mosaic;
+    private static final String GRID_PREF = "favorites_grid";
     private boolean hasSnapshot, partialSnapshot;
     private final Runnable refilter = () -> { if (isShowing() && filterMode != 0) filter(false); };
     private String platform;
@@ -133,6 +137,8 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
 
         root.addView(area,new LinearLayout.LayoutParams(-1,0,1));
         grid = new LibraryGrid(host,new FavoriteSelection());
+        mosaic = app.prefs().getBoolean(GRID_PREF,true);
+        grid.mosaic(mosaic);
         grid.setHorizontalSpacing(dp(16));
         grid.setVerticalSpacing(dp(16));
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
@@ -157,6 +163,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             if (i < 0 || i >= visible.size()) return;
             var video = visible.get(i);
             if (transfers.active(video.link())) {
+                if (selecting) return;
                 var task = transfers.task(video.link());
                 if (task != null && !task.writing && !task.userCancelled) app.togglePause(task);
                 return;
@@ -213,9 +220,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         download.setCompoundDrawablesRelativeWithIntrinsicBounds(glyph,null,null,null);
         download.setCompoundDrawablePadding(dp(8));
         download.setMinimumWidth(dp(104));
-        download.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(0x30ffffff),
-                Ui.shape(Ui.accent(host),24,host),null));
+        com.cyberxup.qingcun.ui.FloatingSurface.apply(download,Ui.accent(host),Ui.dark(host),true);
         footer.addView(download,-2,dp(48));
         controls.add(searchBox,12);
         controls.add(footer,12);
@@ -779,9 +784,25 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         return filterMode == 3 ? saved : !saved;
     }
 
+    private void switchLayout() {
+        int first = grid.getFirstVisiblePosition();
+        grid.endStroke();
+        reflow.clear();
+        mosaic = !mosaic;
+        app.prefs().edit().putBoolean(GRID_PREF,mosaic).apply();
+        grid.mosaic(mosaic);
+        tiles.notifyDataSetChanged();
+        // GridView.setSelectionFromTop can resolve to INVALID_POSITION during a column change.
+        if (!visible.isEmpty()) grid.setSelection(Math.max(0,first));
+        UiMotion.enter(grid,6);
+        scheduleNearby();
+    }
+
     private void showOptions(View anchor) {
         hideKeyboard();
         var box = actions.menu();
+        actions.option(box,mosaic ? R.drawable.ic_rows : R.drawable.ic_tiles,
+                mosaic ? "以列表形式查看" : "以网格形式查看",this::switchLayout);
         actions.option(box,R.drawable.ic_refresh,"刷新",this::refresh);
         actions.option(box,R.drawable.ic_filter,filterMode == 0 ? "筛选" : "筛选 · "+FILTERS[filterMode].label(),() -> {
             var options = actions.menu();
@@ -1039,7 +1060,7 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
         transferChanged();
     }
 
-    private record Place(float x,float y,float alpha,android.graphics.Bitmap image) {}
+    private record Place(float x,float y,int coverOffset,float alpha,android.graphics.Bitmap image) {}
 
     /** Match visible works across a GridView recycle pass, including interrupted moves. */
     private final class Reflow implements android.view.ViewTreeObserver.OnPreDrawListener {
@@ -1074,7 +1095,8 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             for (int i=0;i<grid.getChildCount();i++) {
                 if (!(grid.getChildAt(i) instanceof Tile tile) || !(tile.getTag() instanceof Favorites.Video v)) continue;
                 var bitmap = tile.cover.getDrawable() instanceof android.graphics.drawable.BitmapDrawable d ? d.getBitmap() : null;
-                positions.put(v.link().workKey(),new Place(tile.getX(),tile.getY(),tile.getAlpha(),bitmap));
+                positions.put(v.link().workKey(),new Place(tile.getX(),tile.getY(),
+                        tile.square ? 0 : ((View)tile.cover.getParent()).getTop(),tile.getAlpha(),bitmap));
             }
             clear();
             before.putAll(positions);
@@ -1084,9 +1106,10 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
                 var ghost = new ImageView(host);
                 ghost.setImageBitmap(place.image());
                 ghost.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                ghost.setBackground(Ui.shape(Ui.soft(host),24,host));
+                ghost.setBackground(Ui.shape(Ui.soft(host),mosaic ? 24 : 13,host));
                 ghost.setClipToOutline(true);
-                int size = grid.getColumnWidth(), left = Math.round(place.x()), top = Math.round(place.y());
+                int size = mosaic ? grid.getColumnWidth() : dp(50);
+                int left = Math.round(place.x()), top = Math.round(place.y()) + place.coverOffset();
                 ghost.layout(left,top,left+size,top+size);
                 ghost.setAlpha(place.alpha());
                 grid.getOverlay().add(ghost);
@@ -1131,8 +1154,8 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
 
         public View getView(int i,View recycled,ViewGroup parent) {
             var video = getItem(i);
-            int size = Math.max(dp(64),grid.getColumnWidth());
-            Tile tile = recycled instanceof Tile t ? t : new Tile();
+            int size = mosaic ? Math.max(dp(64),grid.getColumnWidth()) : ViewGroup.LayoutParams.WRAP_CONTENT;
+            Tile tile = recycled instanceof Tile t && t.square == mosaic ? t : new Tile(mosaic);
             tile.bind(video,size);
             return tile;
         }
@@ -1141,55 +1164,85 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
     private final class Tile extends LibrarySelection.Tile {
         final DownloadSymbol symbol = new DownloadSymbol(dp(16), android.graphics.Color.WHITE);
         FavoriteDownloads.Badge lastBadge;
+        final boolean square;
         final ImageView cover, placeholder, kind;
+        final LinearLayout labels;
+        final TextView metadata;
         final FavoriteSkeleton skeleton;
         FavoriteStore boundStore;
         final TextView title, badge, photoLabel;
-        Tile() {
-            super(FavoriteLibrary.this.host,true);
-            setBackground(Ui.shape(Ui.soft(host),24,host));
-            setClipToOutline(true);
+        Tile(boolean square) {
+            super(FavoriteLibrary.this.host,square);
+            this.square = square;
+            var thumbnail = square ? this : new FrameLayout(host);
+            thumbnail.setBackground(Ui.shape(Ui.soft(host),square ? 24 : 13,host));
+            thumbnail.setClipToOutline(true);
             placeholder = new ImageView(host);
             placeholder.setColorFilter(Ui.muted(host));
-            addView(placeholder,new FrameLayout.LayoutParams(dp(36),dp(36),Gravity.CENTER));
+            int edge = dp(square ? 36 : 24);
+            thumbnail.addView(placeholder,new FrameLayout.LayoutParams(edge,edge,Gravity.CENTER));
             cover = new ImageView(host);
             cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            addView(cover,-1,-1);
-            var gradient = new View(host);
-            gradient.setBackground(new android.graphics.drawable.GradientDrawable(
-                    android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                    new int[]{0x00000000,0x99000000}));
-            addView(gradient,new FrameLayout.LayoutParams(-1,dp(62),Gravity.BOTTOM));
+            thumbnail.addView(cover,-1,-1);
             kind = new ImageView(host);
-            kind.setImageResource(R.drawable.ic_play_file);
-            kind.setColorFilter(android.graphics.Color.WHITE);
-            kind.setBackground(Ui.shape(0x44000000,16,host));
-            kind.setContentDescription("视频");
-            var caption = Ui.row(host);
-            caption.setGravity(Gravity.CENTER_VERTICAL);
-            caption.addView(kind,dp(28),dp(28));
-            photoLabel = Ui.text(host,"图文",12,0xffffffff);
-            photoLabel.setGravity(Gravity.CENTER);
-            photoLabel.setSingleLine();
-            photoLabel.setIncludeFontPadding(false);
-            photoLabel.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));
-            photoLabel.setBackground(Ui.shape(0x38ffffff,5,host));
-            photoLabel.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_favorite_photos,0,0,0);
-            photoLabel.setCompoundDrawablePadding(dp(3));
-            photoLabel.setPadding(dp(5),0,dp(5),0);
-            caption.addView(photoLabel,-2,dp(23));
-            title = Ui.text(host,"",13,0xffffffff);
-            title.setSingleLine();
-            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            title.setGravity(Gravity.CENTER_VERTICAL);
-            var text = new LinearLayout.LayoutParams(0,dp(28),1);
-            text.setMarginStart(dp(6));
-            caption.addView(title,text);
-            var t = new FrameLayout.LayoutParams(-1,dp(28),Gravity.BOTTOM);
-            t.setMargins(dp(10),0,dp(10),dp(10));
-            addView(caption,t);
+            if (square) {
+                labels = null;
+                metadata = null;
+                var gradient = new View(host);
+                gradient.setBackground(new android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[]{0x00000000,0x99000000}));
+                addView(gradient,new FrameLayout.LayoutParams(-1,dp(62),Gravity.BOTTOM));
+                kind.setImageResource(R.drawable.ic_play_file);
+                kind.setColorFilter(android.graphics.Color.WHITE);
+                kind.setBackground(Ui.shape(0x44000000,16,host));
+                kind.setContentDescription("视频");
+                var caption = Ui.row(host);
+                caption.setGravity(Gravity.CENTER_VERTICAL);
+                caption.addView(kind,dp(28),dp(28));
+                photoLabel = Ui.text(host,"图文",12,0xffffffff);
+                photoLabel.setGravity(Gravity.CENTER);
+                photoLabel.setSingleLine();
+                photoLabel.setIncludeFontPadding(false);
+                photoLabel.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));
+                photoLabel.setBackground(Ui.shape(0x38ffffff,5,host));
+                photoLabel.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_favorite_photos,0,0,0);
+                photoLabel.setCompoundDrawablePadding(dp(3));
+                photoLabel.setPadding(dp(5),0,dp(5),0);
+                caption.addView(photoLabel,-2,dp(23));
+                title = Ui.text(host,"",13,0xffffffff);
+                title.setSingleLine();
+                title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                title.setGravity(Gravity.CENTER_VERTICAL);
+                var text = new LinearLayout.LayoutParams(0,dp(28),1);
+                text.setMarginStart(dp(6));
+                caption.addView(title,text);
+                var t = new FrameLayout.LayoutParams(-1,dp(28),Gravity.BOTTOM);
+                t.setMargins(dp(10),0,dp(10),dp(10));
+                addView(caption,t);
+            } else {
+                photoLabel = null;
+                var row = Ui.row(host);
+                row.addView(thumbnail,dp(50),dp(50));
+                labels = Ui.column(host);
+                title = Ui.heading(host,"",15);
+                title.setMaxLines(2);
+                title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                labels.addView(title);
+                var sub = Ui.row(host);
+                kind.setColorFilter(Ui.muted(host));
+                sub.addView(kind,dp(15),dp(15));
+                metadata = Ui.text(host,"",13,Ui.muted(host));
+                metadata.setSingleLine();
+                metadata.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                metadata.setPaddingRelative(dp(4),0,0,0);
+                sub.addView(metadata,new LinearLayout.LayoutParams(0,-2,1));
+                labels.addView(sub);
+                row.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
+                addView(row,-1,-2);
+            }
             skeleton = new FavoriteSkeleton(host);
-            addView(skeleton,-1,-1);
+            thumbnail.addView(skeleton,-1,-1);
             badge = Ui.text(host,"",12,0xffffffff);
             badge.setGravity(Gravity.CENTER);
             badge.setSingleLine(true);
@@ -1200,10 +1253,16 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             badge.setAutoSizeTextTypeUniformWithConfiguration(9,12,1,android.util.TypedValue.COMPLEX_UNIT_SP);
             badge.setBackground(Ui.shape(0xb50d0d0d,16,host));
             badge.setVisibility(View.GONE);
-            var label = new FrameLayout.LayoutParams(-2,dp(26),Gravity.TOP|Gravity.START);
-            label.setMarginStart(dp(10));
-            label.topMargin = dp(12);
-            addView(badge,label);
+            if (square) {
+                var label = new FrameLayout.LayoutParams(-2,dp(26),Gravity.TOP|Gravity.START);
+                label.setMarginStart(dp(10));
+                label.topMargin = dp(12);
+                addView(badge,label);
+            } else {
+                // Reserve space in the row instead of obscuring a small cover or the selection mark.
+                var row = (LinearLayout)labels.getParent();
+                row.addView(badge,-2,dp(26));
+            }
             finishContent();
         }
         void bind(Favorites.Video video,int side) {
@@ -1217,22 +1276,33 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             if (!same) {
                 setTag(video);
                 title.setText(video.title());
-                kind.setVisibility(video.photo() ? View.GONE : View.VISIBLE);
-                photoLabel.setVisibility(video.photo() ? View.VISIBLE : View.GONE);
+                if (square) {
+                    kind.setVisibility(video.photo() ? View.GONE : View.VISIBLE);
+                    photoLabel.setVisibility(video.photo() ? View.VISIBLE : View.GONE);
+                } else {
+                    kind.setImageResource(video.photo() ? R.drawable.ic_favorite_photos : R.drawable.ic_play_file);
+                    String type = video.photo() ? "图文" : "视频";
+                    metadata.setText(android.text.TextUtils.isEmpty(video.author()) ? type : type + " · " + video.author());
+                }
                 var previous = reflow.before.get(video.link().workKey());
                 var image = previous == null ? null : previous.image();
                 if (!sameWork && image != null) cover.setImageBitmap(image);
                 FavoriteCovers.bind(cover,placeholder,video,store,sameWork || image != null,skeleton);
             }
+            if (!same) lastBadge = null;
             selection(video,same && isAttachedToWindow(),0);
         }
 
         void selection(Favorites.Video video,boolean animate,int delay) {
             boolean selectable = selecting && !transfers.active(video.link());
             boolean chosen = selectable && selected.containsKey(video.link().workKey());
-            boolean changed = setChoice(selectable,chosen,animate,delay);
-            int max = Math.max(dp(54),getLayoutParams().height-dp(selectable ? 54 : 20));
-            if (!changed && badge.getMaxWidth() == max) return;
+            boolean changed = setChoice(selecting,chosen,!transfers.active(video.link()),animate,delay);
+            int max = square ? Math.max(dp(54),getLayoutParams().height-dp(selecting ? 54 : 20)) : dp(84);
+            if (!square && changed) {
+                labels.setPaddingRelative(dp(14),dp(6),dp(4),dp(6));
+                ((View)labels.getParent()).setPaddingRelative(0,0,dp(selecting ? 48 : 0),0);
+            }
+            if (!changed && lastBadge != null && badge.getMaxWidth() == max) return;
             if (badge.getMaxWidth() != max) badge.setMaxWidth(max);
             updateBadge(video,false);
         }
@@ -1269,8 +1339,8 @@ final class FavoriteLibrary extends UiMotion.PageDialog {
             badge.setVisibility(visible ? View.VISIBLE : View.GONE);
             if (progressOnly && visible && (entered || completed)) UiMotion.enter(badge,3);
             String spoken = moving ? "下载中" + display : state.text();
-            setContentDescription(video.title() + "，" + video.author()
-                    + (spoken.isEmpty() ? "" : "，" + spoken) + (checked ? "，已选择" : ""));
+            setContentDescription(video.title() + (video.photo() ? "，图文，" : "，视频，") + video.author()
+                    + (spoken.isEmpty() ? "" : "，" + spoken) + (checked ? "，已选择" : selecting && state.active() ? "，不可选择" : ""));
         }
     }
 }

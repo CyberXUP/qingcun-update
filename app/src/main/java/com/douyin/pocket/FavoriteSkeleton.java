@@ -77,10 +77,13 @@ final class FavoriteSkeleton extends View implements FavoriteCovers.Loading {
             postInvalidateDelayed(delay);
             return;
         }
-        if (!(getParent() instanceof View tile) || !(tile.getParent() instanceof View grid)) return;
+        View tile = this;
+        while (tile.getParent() instanceof View parent && !(parent instanceof LibraryGrid)) tile = parent;
+        if (!(tile.getParent() instanceof LibraryGrid grid)) return;
         // All tiles use the same clock and grid coordinates. No repeating per-tile animators.
         float phase = (now % SWEEP)/(float)SWEEP;
-        float x = phase*(grid.getWidth()+getWidth()*1.16f) - getWidth() - tile.getLeft();
+        float span = grid.getNumColumns() == 1 ? getWidth() : grid.getWidth();
+        float x = phase*(span+getWidth()*1.16f) - getWidth() - tile.getLeft();
         position.setTranslate(x,0);
         light.getShader().setLocalMatrix(position);
         canvas.drawRect(0,0,getWidth(),getHeight(),light);

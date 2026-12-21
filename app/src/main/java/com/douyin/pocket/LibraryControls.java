@@ -15,7 +15,11 @@ final class LibraryControls {
         inline = Ui.wide(c);
         if (!inline) {
             root.addView(tabs,-1,Ui.dp(c,tabHeight));
-            slot = area;
+            // Floating controls may cast beyond their bounds. Keep the grid in a clipped sibling.
+            slot = new FrameLayout(c);
+            slot.setClipChildren(false);
+            slot.setClickable(false);
+            area.addView(slot,-1,-1);
             return;
         }
         slot = new FrameLayout(c);
@@ -42,6 +46,7 @@ final class LibraryControls {
         var c = view.getContext();
         var lp = new FrameLayout.LayoutParams(-1,Ui.dp(c,48),Gravity.BOTTOM);
         if (!inline) lp.setMargins(Ui.dp(c,side),0,Ui.dp(c,side),Ui.dp(c,28));
+        if (!inline) slot.bringToFront();
         slot.addView(view,lp);
     }
 }

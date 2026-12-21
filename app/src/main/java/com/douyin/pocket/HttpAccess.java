@@ -47,6 +47,7 @@ final class HttpAccess {
                     current = uri.resolve(location).toString();
                     continue;
                 }
+                if (status == 408 || status >= 500) throw new FailureKind.Http(status);
                 if (status != 200) throw new IOException("平台页面返回 HTTP " + status);
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                 try (var in = c.getInputStream()) {

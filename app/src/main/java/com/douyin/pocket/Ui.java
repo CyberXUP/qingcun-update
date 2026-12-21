@@ -1,5 +1,7 @@
 package com.douyin.pocket;
 
+import com.cyberxup.qingcun.ui.Controls;
+
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.ColorStateList;
@@ -43,7 +45,7 @@ final class Ui {
     }
 
     static int onAccent(int color) {
-        return Color.luminance(color) > .179f ? Color.BLACK : Color.WHITE;
+        return Controls.onAccent(color);
     }
 
     static final String THEME = "theme_mode";
@@ -88,17 +90,11 @@ final class Ui {
         bar.setIndeterminateTintList(fill);
         bar.setProgressBackgroundTintList(ColorStateList.valueOf(track));
     }
-    static int dp(Context c, float n) { return Math.round(c.getResources().getDisplayMetrics().density * n); }
-    static GradientDrawable shape(int color, float radius, Context c) {
-        var d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(c, radius)); return d;
-    }
-    static GradientDrawable outline(int fill, int stroke, float radius, Context c) {
-        var d = shape(fill, radius, c); d.setStroke(dp(c, 1), stroke); return d;
-    }
-    static LinearLayout column(Context c) { var l = new LinearLayout(c); l.setOrientation(LinearLayout.VERTICAL); return l; }
-    static LinearLayout row(Context c) {
-        var l = new LinearLayout(c); l.setOrientation(LinearLayout.HORIZONTAL); l.setGravity(Gravity.CENTER_VERTICAL); return l;
-    }
+    static int dp(Context c,float n) { return Controls.dp(c,n); }
+    static GradientDrawable shape(int color,float radius,Context c) { return Controls.shape(color,radius,c); }
+    static GradientDrawable outline(int fill,int stroke,float radius,Context c) { return Controls.outline(fill,stroke,radius,c); }
+    static LinearLayout column(Context c) { return Controls.column(c); }
+    static LinearLayout row(Context c) { return Controls.row(c); }
     static LinearLayout card(Context c) {
         var l = new UiMotion.Card(c); l.setPadding(dp(c,16),dp(c,14),dp(c,16),dp(c,14)); l.setBackground(outline(cardColor(c), line(c), CARD_RADIUS, c));
         var p = new LinearLayout.LayoutParams(-1,-2); p.bottomMargin = dp(c,12); l.setLayoutParams(p); return l;
@@ -149,26 +145,9 @@ final class Ui {
     enum Tone { PRIMARY, NEUTRAL, DESTRUCTIVE }
 
     // The background fills the same bounds for every action. Space belongs between buttons.
-    static void pill(Button b, Tone tone, int height) {
+    static void pill(Button b,Tone tone,int height) {
         Context c = b.getContext();
-        b.setAllCaps(false);
-        b.setMinWidth(0);
-        b.setMinHeight(0);
-        b.setMinimumWidth(dp(c,44));
-        UiMotion.press(b,.97f);
-        int fill = switch (tone) {
-            case PRIMARY -> accent(c);
-            case DESTRUCTIVE -> 0xffba2624;
-            case NEUTRAL -> dark(c) ? 0xff333335 : 0xfff3f3f3;
-        };
-        int ripple = Color.luminance(fill) > .5 ? 0x18000000 : 0x30ffffff;
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(ripple),shape(fill,ACTION_RADIUS,c),null));
-        b.setTextColor(tone == Tone.NEUTRAL ? ink(c) : onAccent(fill));
-        b.setMinimumHeight(dp(c,height));
-        b.setTextSize(16);
-        b.setTypeface(Typeface.create("sans-serif",Typeface.NORMAL));
-        b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(c,12),dp(c,4),dp(c,12),dp(c,4));
+        Controls.pill(b,Controls.Tone.valueOf(tone.name()),height,accent(c),ink(c),dark(c));
     }
 
     static Button pill(Context c,String label,Tone tone,int height,Runnable run) {
@@ -189,43 +168,24 @@ final class Ui {
     }
 
     static android.widget.ImageButton iconAction(Context c, int icon, String description, View.OnClickListener listener) {
-        var b = new android.widget.ImageButton(c);
-        int size = dp(c, 44);
-        b.setLayoutParams(new LinearLayout.LayoutParams(size, size));
-        b.setContentDescription(description);
-        b.setTooltipText(description);
-        b.setImageResource(icon);
-        b.setImageTintList(ColorStateList.valueOf(ink(c)));
-        b.setScaleType(android.widget.ImageView.ScaleType.CENTER);
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22888888), null,
-                shape(Color.WHITE, ACTION_RADIUS, c)));
-        b.setPadding(0, 0, 0, 0);
-        b.setOnClickListener(listener);
-        UiMotion.press(b);
-        return b;
+        return Controls.iconAction(c,icon,description,ink(c),listener);
     }
 
-    // An inset hairline remains visible even when a parent clips an elevation shadow.
     static GradientDrawable floatingShape(Context c,int fill) {
-        var surface = shape(fill,32,c);
-        int edge = dark(c) ? 0x26ffffff : 0x13000000;
-        surface.setStroke(Math.max(1,dp(c,.6f)),edge);
-        return surface;
+        return com.cyberxup.qingcun.ui.FloatingSurface.shape(c,fill,dark(c));
     }
 
     static void floatingSurface(View v) {
         Context c = v.getContext();
-        v.setBackground(floatingShape(c,cardColor(c)));
-        v.setElevation(dp(c,6));
-        v.setOutlineSpotShadowColor(0x39000000);
-        v.setOutlineAmbientShadowColor(0x24000000);
+        com.cyberxup.qingcun.ui.FloatingSurface.apply(v,cardColor(c),dark(c),false);
     }
 
     static LinearLayout pairedActions(View left, View right) {
         Context c = left.getContext();
         var pair = row(c);
         pair.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        floatingSurface(pair);
+        // In-card actions stay inside the media card and do not cast a second external shadow.
+        pair.setBackground(outline(cardColor(c),line(c),ACTION_RADIUS,c));
         pair.addView(left,dp(c,44),dp(c,48));
         pair.addView(right,dp(c,44),dp(c,48));
         return pair;
@@ -251,34 +211,8 @@ final class Ui {
     }
 
     static android.widget.Switch toggle(Context c) {
-        var control = new android.widget.Switch(c);
-        control.setShowText(false);
-        control.setSplitTrack(false);
-        control.setSwitchMinWidth(dp(c, 42));
-        control.setThumbTextPadding(0);
-        var thumb = shape(Color.WHITE, 100, c);
-        thumb.setSize(dp(c, 18), dp(c, 18));
-        control.setThumbDrawable(new android.graphics.drawable.InsetDrawable(thumb, 0, dp(c, 2), 0, dp(c, 2)));
-        var track = shape(0xffc8c8cc, 100, c);
-        track.setSize(dp(c, 42), dp(c, 22));
-        int edge = dp(c, 2);
-        track.setPadding(edge, edge, edge, edge);
-        control.setTrackDrawable(track);
-        tintSwitch(control,c);
-        control.setBackground(null);
-        UiMotion.press(control, .96f);
-        return control;
+        return Controls.toggle(c,accent(c),dark(c),false);
     }
-
-    static void tintSwitch(android.widget.Switch control, Context c) {
-        int active = accent(c);
-        int[][] states = {{android.R.attr.state_checked}, {}};
-        control.setThumbTintList(new ColorStateList(states,
-                new int[]{onAccent(active), dark(c) ? 0xff141414 : Color.WHITE}));
-        control.setTrackTintList(new ColorStateList(states,
-                new int[]{active, dark(c) ? 0xff636366 : 0xffc9c9cd}));
-    }
-
 
     // Full-page content handles bar, cutout and IME insets itself on every OS version.
     static void edgeToEdge(android.view.Window window) {

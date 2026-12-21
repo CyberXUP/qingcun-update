@@ -1,8 +1,5 @@
 package com.douyin.pocket;
 
-import android.animation.ObjectAnimator;
-import android.animation.PropertyValuesHolder;
-import android.animation.StateListAnimator;
 import android.animation.ValueAnimator;
 import android.transition.ChangeBounds;
 import android.transition.Fade;
@@ -21,21 +18,7 @@ final class UiMotion {
     // Track Android's pressed state, including keyboard input and scroll cancellation.
     static void press(View v) { press(v, .95f); }
 
-    static void press(View v, float scale) {
-        var states = new StateListAnimator();
-        states.addState(new int[]{android.R.attr.state_enabled, android.R.attr.state_pressed}, scale(scale,85));
-        states.addState(new int[0], scale(1f,155));
-        v.setStateListAnimator(states);
-    }
-
-    private static ObjectAnimator scale(float target,int duration) {
-        var animator = ObjectAnimator.ofPropertyValuesHolder((Object)null,
-                PropertyValuesHolder.ofFloat(View.SCALE_X,target),
-                PropertyValuesHolder.ofFloat(View.SCALE_Y,target));
-        animator.setDuration(duration);
-        animator.setInterpolator(EASE);
-        return animator;
-    }
+    static void press(View v, float scale) { com.cyberxup.qingcun.ui.Controls.press(v,scale); }
 
     static void enabled(View v, boolean enabled, float dim) {
         float alpha = enabled ? 1f : dim;

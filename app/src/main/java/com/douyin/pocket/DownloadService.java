@@ -16,7 +16,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.HttpURLConnection;
-import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executors;
@@ -87,6 +86,16 @@ public final class DownloadService extends Service {
         return true;
     }
 
+    static void refreshNotice() {
+        var service = running;
+        if (service == null || (service.active.isEmpty() && !service.batchResolving)) return;
+        var job = service.active.size() == 1 ? service.active.values().iterator().next().job : null;
+        String summary = service.active.isEmpty() ? "正在解析批量链接" : "下载任务 " + service.active.size() + " 项";
+        var notice = job == null ? Notices.progress(service,"轻存",summary,-1)
+                : Notices.progress(service,job.title(),job.paused ? "已暂停" : job.message,job.progress);
+        service.startForeground(Notices.TRANSFER,notice,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+    }
+
     static void batchResolved() {
         if (running == null) return;
         running.batchResolving = false;
@@ -103,6 +112,8 @@ public final class DownloadService extends Service {
 
     private void complete(Transfer transfer, Uri uri, String message) {
         if (active.remove(transfer.job.id) == null) return;
+        Diagnostics.transfer(app,transfer.job.media.platform(),uri != null,
+                transfer.cancelled,transfer.failure,transfer.retries,transfer.switches);
         app.downloadFinished(transfer.job, uri, message);
         stopWhenIdle();
     }
@@ -139,9 +150,19 @@ public final class DownloadService extends Service {
         private final List<Uri> pending = new ArrayList<>();
         private boolean holdingSlot;
         private volatile boolean cancelled;
-        private volatile HttpURLConnection connection;
+        private final MediaStream stream;
+        private int retries, switches;
+        private FailureKind failure;
 
-        Transfer(DownloadTask job) { this.job = job; }
+        Transfer(DownloadTask job) {
+            this.job = job;
+            stream = new MediaStream(debug(),() -> job.paused,this::checkCancel,this::update,
+                    uri -> (HttpURLConnection)uri.toURL().openConnection());
+        }
+
+        private boolean debug() {
+            return (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        }
 
         void run() {
             try {
@@ -154,7 +175,8 @@ public final class DownloadService extends Service {
                     throw new IOException("没有可保存的项目");
                 transfer(item, job.variant, album, job.folder, job.pictures, job.movies);
             } catch (IOException | RuntimeException e) {
-                app.main.post(() -> complete(this, null, cancelled ? "下载已取消" : PocketApp.safeError(e)));
+                failure = FailureKind.classify(e);
+                app.main.post(() -> complete(this, null, cancelled ? "下载已取消" : FailureKind.display(e)));
             } finally {
                 release();
             }
@@ -164,8 +186,7 @@ public final class DownloadService extends Service {
             cancelled = true;
             synchronized (job) { job.notifyAll(); }
             // HttpURLConnection.disconnect can block while a worker is reading.
-            var current = connection;
-            if (current != null) java.util.concurrent.CompletableFuture.runAsync(current::disconnect);
+            stream.disconnect();
         }
 
         private void checkCancel() throws InterruptedIOException {
@@ -224,25 +245,13 @@ public final class DownloadService extends Service {
                         MediaInfo.Image entry=item.images().get(index);
                         String stage=(entry.isMotion()?"动态照片 ":"图片 ")+(i+1)+"/"+n;
                         if(entry.isMotion()){
-                            mirrors(entry.motionVariants().get(0).urls(),file,item,stage,i*90/n,90/n);
                             // Live-photo clips may intentionally contain only a video track.
-                            Mp4Check.validate(file,false);files.add(new Saved(file,"video/mp4","mp4",index));continue;
+                            mirrors(entry.motionVariants().get(0).urls(),file,item,stage,i*90/n,90/n,
+                                    f -> Mp4Check.validate(f,false));
+                            files.add(new Saved(file,"video/mp4","mp4",index));continue;
                         }
-                        try {
-                            mirrors(entry.urls(),file,item,stage,i*90/n,90/n);
-                        } catch (IOException e) {
-                            if (!"xhs".equals(item.platform()) || cancelled
-                                    || e.getMessage() != null && e.getMessage().contains("HTTP 429")) throw e;
-                            throw new IOException("第 " + (index + 1) + " 张小红书原图获取失败，请重新解析后重试", e);
-                        }
-                        android.graphics.BitmapFactory.Options bounds=new android.graphics.BitmapFactory.Options();bounds.inJustDecodeBounds=true;
-                        android.graphics.BitmapFactory.decodeFile(file.getAbsolutePath(),bounds);
-                        if(bounds.outWidth<=0||bounds.outHeight<=0||bounds.outMimeType==null)throw new IOException("第 "+(index+1)+" 张图片无效，本次保存已取消");
-                        // Decode a small target to reject corrupt images without allocating a full 8K bitmap.
-                        android.graphics.ImageDecoder.decodeDrawable(android.graphics.ImageDecoder.createSource(file),(decoder,info,src)->{
-                            int w=info.getSize().getWidth(),h=info.getSize().getHeight();float scale=Math.min(1f,128f/Math.max(w,h));
-                            decoder.setTargetSize(Math.max(1,(int)(w*scale)),Math.max(1,(int)(h*scale)));
-                        });
+                        var bounds = new android.graphics.BitmapFactory.Options();
+                        mirrors(entry.urls(),file,item,stage,i*90/n,90/n,f -> validateImage(f,bounds,index));
                         String mime=bounds.outMimeType;String ext=switch(mime){case "image/png"->"png";case "image/webp"->"webp";case "image/avif"->"avif";case "image/gif"->"gif";default->"jpg";};
                         files.add(new Saved(file,mime,ext,index));
                     }
@@ -256,8 +265,10 @@ public final class DownloadService extends Service {
                         File video=temp("picture-track"),audio=temp("sound-track");
                         mirrors(variant.urls(),video,item,"所选视频 · "+variant.label(),0,75);mirrors(variant.audioUrls(),audio,item,"音轨",75,12);
                         update("正在无损合并音视频",89);TrackMuxer.combine(List.of(video,audio),output,false,this::checkCancel);
-                    }else mirrors(variant.urls(),output,item,"视频",0,90);
-                    checkCancel();Mp4Check.validate(output);files.add(new Saved(output,"video/mp4","mp4",-1));
+                    } else mirrors(variant.urls(),output,item,"视频",0,90,Mp4Check::validate);
+                    checkCancel();
+                    if (!variant.segments().isEmpty() || !variant.audioUrls().isEmpty()) Mp4Check.validate(output);
+                    files.add(new Saved(output,"video/mp4","mp4",-1));
                 }
                 beginWriting();
                 if(folder!=null&&app.pendingDocumentCleanup!=null)app.pendingDocumentCleanup.get();
@@ -298,7 +309,8 @@ public final class DownloadService extends Service {
                     else DocumentsContract.deleteDocument(getContentResolver(),uri);
                 }catch(Exception ignored){}
                 if (!pending.isEmpty()) clearPending(pendingKey);
-                resultMessage = cancelled ? "下载已取消" : PocketApp.safeError(e);
+                failure = FailureKind.classify(e);
+                resultMessage = cancelled ? "下载已取消" : FailureKind.display(e);
             } finally {
                 for (File file : temporary) file.delete();
                 if (wake.isHeld()) wake.release();
@@ -346,120 +358,46 @@ public final class DownloadService extends Service {
         }
         private void clearPending(String key){app.prefs().edit().remove(key).commit();}
         private static String safeName(String text){String t=text.replaceAll("[\\p{Cntrl}<>:\"/\\\\|?*]","_").trim();if(t.isEmpty())t="作品";return t.substring(0,t.offsetByCodePoints(0,Math.min(40,t.codePointCount(0,t.length()))));}
-        private void mirrors(List<String> urls, File target, MediaInfo item, String stage, int base, int span) throws IOException {
-            boolean debug = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
-            MediaMirrors.download(urls, item.platform(), debug, this::awaitResume, url -> {
-                var partial = new Partial();
-                while (!stream(url, target, item, stage, base, span, partial)) awaitResume();
+        private void validateImage(File file,android.graphics.BitmapFactory.Options bounds,int index) throws IOException {
+            bounds.inJustDecodeBounds=true;
+            android.graphics.BitmapFactory.decodeFile(file.getAbsolutePath(),bounds);
+            if(bounds.outWidth<=0||bounds.outHeight<=0||bounds.outMimeType==null)throw new IOException("第 "+(index+1)+" 张图片无效，本次保存已取消");
+            // Decode a small target to reject corrupt images without allocating a full 8K bitmap.
+            android.graphics.ImageDecoder.decodeDrawable(android.graphics.ImageDecoder.createSource(file),(decoder,info,src)->{
+                int w=info.getSize().getWidth(),h=info.getSize().getHeight();float scale=Math.min(1f,128f/Math.max(w,h));
+                decoder.setTargetSize(Math.max(1,(int)(w*scale)),Math.max(1,(int)(h*scale)));
             });
         }
 
-        private static final class Partial {
-            long offset;
-            String validator;
-            String source;
+        private interface Validate { void check(File file) throws IOException; }
+
+        private void mirrors(List<String> urls, File target, MediaInfo item, String stage, int base, int span) throws IOException {
+            mirrors(urls,target,item,stage,base,span,f -> {});
         }
 
-        private boolean stream(String url, File file, MediaInfo item, String stage, int base, int span, Partial partial) throws IOException {
-            String current = url;
-            URI previous = null;
-            boolean debug = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
-            for (int redirects = 0; redirects < 8; redirects++) {
-                checkCancel();
-                if (job.paused) return false;
-                URI uri = NetworkTargets.mediaHop(current, item.platform(), debug, previous);
-                HttpURLConnection c = (HttpURLConnection) uri.toURL().openConnection();
-                connection = c;
-                try {
-                    c.setInstanceFollowRedirects(false);
-                    c.setConnectTimeout(15000);
-                    c.setReadTimeout(25000);
-                    c.setRequestProperty("User-Agent", HttpAccess.DESKTOP);
-                    c.setRequestProperty("Referer", item.referer());
-                    c.setRequestProperty("Accept-Encoding", "identity");
-                    boolean resume = partial.offset > 0 && partial.validator != null && current.equals(partial.source);
-                    if (resume) {
-                        c.setRequestProperty("Range", "bytes=" + partial.offset + "-");
-                        c.setRequestProperty("If-Range", partial.validator);
-                    }
-                    int code = c.getResponseCode();
-                    if (code >= 300 && code < 400) {
-                        String next = c.getHeaderField("Location");
-                        if (next == null) throw new IOException("媒体缺少跳转地址");
-                        previous = uri;
-                        try { current = uri.resolve(next).toString(); }
-                        catch (IllegalArgumentException badLocation) { throw new IOException("媒体跳转地址无效"); }
-                        continue;
-                    }
-                    if (code == 429) throw new MediaMirrors.RateLimited();
-                    String type = c.getContentType();
-                    if (type != null && (type.contains("text/") || type.contains("json")))
-                        throw new IOException("返回内容不是媒体，请登录 / 验证后重试");
-                    long offset = 0;
-                    long total = c.getContentLengthLong();
-                    if (code == 206 && resume) {
-                        var range = java.util.regex.Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)")
-                                .matcher(java.util.Objects.toString(c.getHeaderField("Content-Range"), ""));
-                        if (!range.matches() || Long.parseLong(range.group(1)) != partial.offset
-                                || Long.parseLong(range.group(2)) != Long.parseLong(range.group(3)) - 1)
-                            throw new IOException("服务器返回的断点范围无效");
-                        offset = partial.offset;
-                        total = Long.parseLong(range.group(3));
-                    } else if (code != 200) {
-                        throw new IOException("下载返回 HTTP " + code + "，请重新解析后重试");
-                    }
-                    if (total > MAX_BYTES) throw new IOException("单文件超过 2 GB，暂不支持");
-                    if (offset == 0) {
-                        String etag = c.getHeaderField("ETag");
-                        partial.validator = etag != null && !etag.startsWith("W/") ? etag : c.getHeaderField("Last-Modified");
-                        partial.source = current;
-                        partial.offset = 0;
-                    }
-                    long started = android.os.SystemClock.elapsedRealtime();
-                    long lastUpdate = 0;
-                    try (var in = c.getInputStream(); var out = new FileOutputStream(file, offset > 0)) {
-                        byte[] buffer = new byte[65536];
-                        while (!job.paused) {
-                            int n = in.read(buffer);
-                            if (n < 0) break;
-                            checkCancel();
-                            if (job.paused) break;
-                            out.write(buffer, 0, n);
-                            partial.offset += n;
-                            if (partial.offset > MAX_BYTES) throw new IOException("单文件超过 2 GB");
-                            long now = android.os.SystemClock.elapsedRealtime();
-                            if (now - lastUpdate >= 500) {
-                                lastUpdate = now;
-                                String size = MediaInfo.bytes(partial.offset);
-                                long elapsed = now - started;
-                                long seconds = total > 0 && elapsed >= 500
-                                        ? remainingSeconds(total - partial.offset, partial.offset - offset, elapsed) : -1;
-                                String eta = remainingLabel(seconds);
-                                if (total < 0) eta = "剩余时间未知";
-                                if (total > 0) size += " / " + MediaInfo.bytes(total);
-                                int percent = total > 0 ? base + (int) Math.min(span, partial.offset * span / total) : -1;
-                                // The current response may be one track or one item of a larger work.
-                                long workSeconds = seconds <= 0 || percent >= 90 ? seconds
-                                        : Math.round(seconds * (90d - percent) / Math.max(1, base + span - percent));
-                                update(stage + " · " + size + " · " + eta, percent, workSeconds,
-                                        base == 0 && total > 0 ? total : -1);
-                            }
-                        }
-                        out.getFD().sync();
-                    }
-                    if (job.paused && (total < 0 || partial.offset != total)) return false;
-                    if (partial.offset == 0 || total >= 0 && partial.offset != total)
-                        throw new IOException("媒体下载不完整，请重新下载");
-                    return true;
-                } catch (IOException e) {
-                    if (job.paused && !cancelled) return false;
-                    throw e;
-                } finally {
-                    c.disconnect();
-                    connection = null;
+        private void mirrors(List<String> urls, File target, MediaInfo item, String stage, int base, int span,
+                             Validate validate) throws IOException {
+            var partial = new MediaStream.Partial();
+            var previous = new java.util.concurrent.atomic.AtomicReference<String>();
+            MediaMirrors.download(urls,item.platform(),debug(),this::awaitResume,(attempt,cause) -> {
+                retries++;
+                update("正在重试（" + attempt + "/2）",-1);
+                MediaMirrors.backoff(attempt,this::awaitResume);
+            }, url -> {
+                String last = previous.getAndSet(url);
+                if (last != null && !last.equals(url)) {
+                    switches++;
+                    partial.reset();
                 }
-            }
-            throw new IOException("媒体跳转次数过多");
+                while (!stream.stream(url,target,item,stage,base,span,partial)) awaitResume();
+                checkCancel();
+                try { validate.check(target); }
+                catch (IOException bad) {
+                    partial.reset();
+                    if (FailureKind.classify(bad) == FailureKind.STORAGE) throw bad;
+                    throw new FailureKind.Problem(FailureKind.INVALID,"媒体文件不完整，请重新解析后重试");
+                }
+            });
         }
 
         private void update(String message, int percent) {
@@ -471,9 +409,9 @@ public final class DownloadService extends Service {
                 if (active.get(job.id) != this || cancelled || app.exiting || job.paused) return;
                 if (transferBytes > 0) job.transferBytes = transferBytes;
                 app.downloadProgress(job, message, percent, seconds);
-                String status = job.paused ? "已暂停" : message;
+                if (!Notices.enabled(DownloadService.this)) return;
                 var notification = active.size() == 1
-                        ? Notices.progress(DownloadService.this, job.title(), status, percent)
+                        ? Notices.progress(DownloadService.this, job.title(), message, percent)
                         : Notices.progress(DownloadService.this, "轻存", "下载任务 " + active.size() + " 项", -1);
                 Notices.notify(DownloadService.this, Notices.TRANSFER, notification);
             });
@@ -484,7 +422,7 @@ public final class DownloadService extends Service {
         return remainingLabel(remainingSeconds(bytes, received, elapsedMillis));
     }
 
-    private static long remainingSeconds(long bytes, long received, long elapsedMillis) {
+    static long remainingSeconds(long bytes, long received, long elapsedMillis) {
         if (bytes <= 0) return 0;
         if (received <= 0 || elapsedMillis <= 0) return -1;
         return Math.max(1L, (long) Math.ceil((double) bytes * elapsedMillis / received / 1000));

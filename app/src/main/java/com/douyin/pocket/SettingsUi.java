@@ -96,10 +96,7 @@ final class SettingsUi {
     }
 
     void addHeaderButton(FrameLayout bar, View button, int edge) {
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x20000000),
-                Ui.floatingShape(host,surface),null));
-        button.setElevation(dp(6));
-        button.setOutlineSpotShadowColor(0x38000000);
+        com.cyberxup.qingcun.ui.FloatingSurface.apply(button,surface,Ui.dark(host),true);
         UiMotion.press(button);
         bar.addView(button,new FrameLayout.LayoutParams(dp(44),dp(44),edge | Gravity.CENTER_VERTICAL));
     }
@@ -150,17 +147,19 @@ final class SettingsUi {
         return row;
     }
 
-    void styleSwitch(android.widget.Switch control) {
-        control.setSwitchMinWidth(dp(52));
-        int edge = dp(4);
-        var thumb = Ui.shape(0xffffffff, 12, host);
-        thumb.setSize(dp(24),dp(24));
-        control.setThumbDrawable(new android.graphics.drawable.InsetDrawable(thumb,0,edge,0,edge));
-        var track = Ui.shape(ink,16,host);
-        track.setSize(dp(52),dp(32));
-        track.setPadding(edge,edge,edge,edge);
-        control.setTrackDrawable(track);
-        Ui.tintSwitch(control,host);
+    android.widget.Switch switchRow(LinearLayout parent,String title,boolean value,java.util.function.Consumer<Boolean> changed) {
+        var s = com.cyberxup.qingcun.ui.Controls.toggle(host,Ui.accent(host),Ui.dark(host),true);
+        s.setChecked(value);
+        s.setContentDescription(title);
+        s.setPadding(0, 0, 0, 0);
+        s.setOnCheckedChangeListener((b, on) -> { changed.accept(on); });
+        var line = row(parent,title);
+        line.setPaddingRelative(dp(20), dp(7), dp(12), dp(7));
+        var switchLayout = new LinearLayout.LayoutParams(-2, -2);
+        switchLayout.setMarginStart(dp(12));
+        line.addView(s, switchLayout);
+        line.setOnClickListener(v -> { if (s.isEnabled()) s.setChecked(!s.isChecked()); });
+        return s;
     }
 
     LinearLayout navigationRow(LinearLayout group, String title) {
